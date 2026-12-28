@@ -55,6 +55,22 @@ async function _runMigrations(db) {
     try { await db.execAsync(`ALTER TABLE photos ADD COLUMN deleted_at INTEGER`); } catch (_) {}
     await db.execAsync(`PRAGMA user_version = 2`);
   }
+
+  if (version < 3) {
+    // 似た写真の検出に使う特徴量。photos の列にしないのは、getPhotos などが SELECT * で
+    // 一覧の全件を読むため。列にすると一覧を開くたびに数KB×枚数の BLOB を読み込んでしまう。
+    // 既存の表には触らないので、既存データは壊れない
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS photo_features (
+        photo_id TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        data BLOB NOT NULL,
+        created_at INTEGER DEFAULT (strftime('%s','now'))
+      );
+      PRAGMA user_version = 3;
+    `);
+  }
 }
 
 // 起動直後は複数の画面と自動削除が同時に getDB() を呼ぶ。以前は開いている途中で
@@ -329,6 +345,7 @@ export async function permanentlyDeletePhotos(ids) {
         try { await FileSystem.deleteAsync(resolveUri(row.thumbnail), { idempotent: true }); } catch (_) {}
       }
       await db.runAsync(`DELETE FROM photos WHERE id = ?`, [id]);
+      await db.runAsync(`DELETE FROM photo_features WHERE photo_id = ?`, [id]);
     }
   }
 }
@@ -361,6 +378,65 @@ async function _purgeExpiredTrash() {
   if (rows.length === 0) return;
   await permanentlyDeletePhotos(rows.map(r => r.id));
   trashChangeListeners.forEach(fn => fn());
+}
+
+// ─── Feature prints（似た写真の検出） ──────────────────────────────────────────
+
+// アルバム内（ゴミ箱を除く）で、指定のリビジョンの特徴量がまだ無い写真・動画。
+// 特徴量の計算に使う画像のパス（動画はサムネイル）も返す。動画でサムネイルが無いものは除く
+export async function getPhotosMissingFeature(albumId, revision) {
+  const db = await getDB();
+  const rows = await db.getAllAsync(
+    `SELECT p.id, p.uri, p.thumbnail, p.media_type
+       FROM photos p
+       LEFT JOIN photo_features f ON f.photo_id = p.id AND f.revision = ?
+      WHERE p.album_id = ? AND p.deleted_at IS NULL AND f.photo_id IS NULL
+      ORDER BY COALESCE(p.taken_at, p.added_at) ASC, p.id ASC`,
+    [revision, albumId]
+  );
+  return rows
+    .filter(r => r.media_type !== 'video' || r.thumbnail)
+    .map(r => ({
+      id: r.id,
+      mediaType: r.media_type,
+      source: r.media_type === 'video' ? 'thumbnail' : 'original',
+      imageUri: resolveUri(r.media_type === 'video' ? r.thumbnail : r.uri),
+    }));
+}
+
+export async function saveFeaturePrint(photoId, revision, source, data) {
+  const db = await getDB();
+  await db.runAsync(
+    `INSERT OR REPLACE INTO photo_features (photo_id, revision, source, data, created_at) VALUES (?, ?, ?, ?, ?)`,
+    [photoId, revision, source, data, Math.floor(Date.now() / 1000)]
+  );
+}
+
+// アルバム内の特徴量（指定のリビジョンのものだけ）。撮影日時の順に並べて返す
+export async function getAlbumFeaturePrints(albumId, revision) {
+  const db = await getDB();
+  return db.getAllAsync(
+    `SELECT p.id, p.media_type, COALESCE(p.taken_at, p.added_at) AS t, f.data
+       FROM photos p
+       JOIN photo_features f ON f.photo_id = p.id AND f.revision = ?
+      WHERE p.album_id = ? AND p.deleted_at IS NULL
+      ORDER BY t ASC, p.id ASC`,
+    [revision, albumId]
+  );
+}
+
+// アルバム内の特徴量を少しずつ読む（全部を一度に読み込まないため）。並びは id 順
+export async function getAlbumFeaturePrintsPage(albumId, revision, limit, offset) {
+  const db = await getDB();
+  return db.getAllAsync(
+    `SELECT p.id, f.data
+       FROM photos p
+       JOIN photo_features f ON f.photo_id = p.id AND f.revision = ?
+      WHERE p.album_id = ? AND p.deleted_at IS NULL
+      ORDER BY p.id ASC
+      LIMIT ? OFFSET ?`,
+    [revision, albumId, limit, offset]
+  );
 }
 
 export async function toggleFavorite(id) {
@@ -413,7 +489,7 @@ export async function copyPhotos(ids, targetAlbumId) {
 
 export async function wipeAllData() {
   const db = await getDB();
-  await db.execAsync(`DELETE FROM photos; DELETE FROM albums;`);
+  await db.execAsync(`DELETE FROM photos; DELETE FROM albums; DELETE FROM photo_features;`);
   const dir = photosDir();
   try { await FileSystem.deleteAsync(dir, { idempotent: true }); } catch (_) {}
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true });

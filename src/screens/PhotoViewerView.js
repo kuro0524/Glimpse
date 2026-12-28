@@ -107,7 +107,8 @@ function VideoPage({ photo, isActive, isMuted, onTap, pageW, pageH }) {
 }
 
 export default function PhotoViewerView({ navigation, route }) {
-  const { albumId, initialIndex = 0, sortMode = 'added_at' } = route.params;
+  // photoIds があれば（似た写真のグループから開いた時）、その写真だけをその順で表示する
+  const { albumId, initialIndex = 0, sortMode = 'added_at', photoIds } = route.params;
   const { width: SCREEN_W, height: SCREEN_H } = useWindowDimensions();
   const [photos, setPhotos] = useState([]);
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
@@ -124,13 +125,18 @@ export default function PhotoViewerView({ navigation, route }) {
   currentIndexRef.current = currentIndex;
 
   useEffect(() => {
-    db.getPhotos(albumId, sortMode).then(data => {
+    db.getPhotos(albumId, sortMode).then(all => {
+      let data = all;
+      if (photoIds) {
+        const byId = new Map(all.map(p => [p.id, p]));
+        data = photoIds.map(id => byId.get(id)).filter(Boolean);
+      }
       setPhotos(data);
       if (data[initialIndex]) {
         setIsFavorite(data[initialIndex].is_favorite === 1);
       }
     });
-  }, [albumId, sortMode, initialIndex]);
+  }, [albumId, sortMode, initialIndex, photoIds]);
 
   useEffect(() => {
     if (photos[currentIndex]) {

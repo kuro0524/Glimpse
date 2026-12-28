@@ -28,6 +28,16 @@ import ProgressModal from '../components/ProgressModal';
 import { promptExportToPhotos } from '../utils/photosExport';
 import LongPressMenu, { openMenu } from '../components/LongPressMenu';
 import MediaPreviewModal from '../components/MediaPreviewModal';
+import {
+  debugLogSimilarInAlbum,
+  findSimilarPairsForAlbum,
+  buildSimilarGroups,
+  DEFAULT_THRESHOLD,
+  DEV_THRESHOLD_MIN,
+  DEV_THRESHOLD_MAX,
+} from '../utils/similarPhotos';
+import * as FeaturePrint from '../../modules/feature-print';
+import DevSlider from '../components/DevSlider';
 
 const CELL_GAP = 2;
 const SECTION_HEADER_HEIGHT = 36; // styles.sectionHeader の height と必ず揃える
@@ -80,7 +90,7 @@ function groupPhotosByDate(photos, dateField) {
 // なぞり選択を始めるのに必要な横方向の移動量
 const DRAG_START_DX = 15;
 
-// onLongPress / onPressOut は親で useCallback した変わらない関数を渡す（下の memo では比べていない）
+// onPress / onLongPress / onPressOut は親で useCallback した変わらない関数を渡す（下の memo では比べていない）
 function MediaCellInner({ photo, isSelecting, isSelected, onPress, onLongPress, onPressOut, cellW }) {
   const [broken, setBroken] = useState(false);
   const isVideo = photo.media_type === 'video';
@@ -89,7 +99,7 @@ function MediaCellInner({ photo, isSelecting, isSelected, onPress, onLongPress, 
   return (
     <TouchableOpacity
       style={[styles.cellBase, { width: cellW, height: cellW }]}
-      onPress={onPress}
+      onPress={() => onPress(photo)}
       // 長押しで拡大表示。長押しした時は onPress（選択の切り替え・ビューアを開く）は呼ばれない
       onLongPress={() => onLongPress(photo)}
       onPressOut={onPressOut}
@@ -192,6 +202,20 @@ export default function AlbumDetailView({ navigation, route }) {
   const [subAlbums, setSubAlbums] = useState([]);
   const [sortMode, setSortMode] = useState('added_at');
   const [refreshKey, setRefreshKey] = useState(0);
+  // ── 似た写真 ──
+  const [similarOn, setSimilarOn] = useState(false);
+  // { ids: Set（比べた写真）, pairs: [{ a, b, d }] }。しきい値を変えてもこれは計算し直さない
+  const [similarResult, setSimilarResult] = useState(null);
+  // { phase: 'checking', current, total } | { phase: 'grouping' } | { phase: 'unavailable' } | { phase: 'error' } | null
+  const [similarStatus, setSimilarStatus] = useState(null);
+  // しきい値は 0.45 で確定。開発用スライダーで変えても保存はしないので、画面やアプリを開き直すと 0.45 に戻る
+  const [similarThreshold, setSimilarThreshold] = useState(DEFAULT_THRESHOLD);
+  const [similarTick, setSimilarTick] = useState(0);
+  const similarRunRef = useRef(0);
+  const similarRunningRef = useRef(false);
+  const similarPendingRef = useRef(false);
+  // 特徴量を作れなかった写真（壊れたファイルなど）。何度も計算し直さないように覚えておく
+  const similarSkipRef = useRef(new Set());
   const [isSelecting, setIsSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [pickerVisible, setPickerVisible] = useState(false);
@@ -245,7 +269,6 @@ export default function AlbumDetailView({ navigation, route }) {
 
   useEffect(() => { isSelectingRef.current = isSelecting; }, [isSelecting]);
   useEffect(() => { selectedIdsRef.current = selectedIds; }, [selectedIds]);
-  useEffect(() => { photosRef.current = photos; }, [photos]);
   useEffect(() => { sortModeRef.current = sortMode; }, [sortMode]);
   useEffect(() => { if (subAlbums.length === 0) headerHeightRef.current = 0; }, [subAlbums.length]);
   useEffect(() => {
@@ -253,8 +276,32 @@ export default function AlbumDetailView({ navigation, route }) {
     cellWRef.current = CELL_W;
   }, [NUM_COLS, CELL_W]);
 
+  // 似た写真のグループ（しきい値や写真が変わったらここだけ作り直す。削除した写真は自然に外れる）
+  const similarGroups = useMemo(
+    () => (similarOn ? buildSimilarGroups(similarResult, similarThreshold, photos) : []),
+    [similarOn, similarResult, similarThreshold, photos]
+  );
+
+  // 画面に並んでいる順の写真。なぞり選択の範囲はこの順で決める
+  const displayPhotos = useMemo(
+    () => (similarOn ? similarGroups.flat() : photos),
+    [similarOn, similarGroups, photos]
+  );
+  useEffect(() => { photosRef.current = displayPhotos; }, [displayPhotos]);
+
   // Build display rows (section headers + photo rows)
   const displayData = useMemo(() => {
+    if (similarOn) {
+      // 日付の見出しと同じ形で「グループ1 ・ 4枚」の見出しを付ける
+      const rows = [];
+      similarGroups.forEach((group, gi) => {
+        rows.push({ type: 'header', label: `グループ${gi + 1} ・ ${group.length}枚` });
+        for (let i = 0; i < group.length; i += NUM_COLS) {
+          rows.push({ type: 'row', photos: group.slice(i, i + NUM_COLS) });
+        }
+      });
+      return rows;
+    }
     const isGrouped = sortMode !== 'manual';
     if (!isGrouped) {
       const rows = [];
@@ -273,16 +320,128 @@ export default function AlbumDetailView({ navigation, route }) {
       }
     }
     return rows;
-  }, [photos, sortMode, NUM_COLS]);
+  }, [photos, sortMode, NUM_COLS, similarOn, similarGroups]);
 
   // Map photo id → flat index for navigation
+  // （ビューアは並べ替えの順で全件を開くので、似た写真の表示中もこちらの番号を使う）
   const photoFlatIndex = useMemo(() => {
     const map = new Map();
     photos.forEach((p, i) => map.set(p.id, i));
     return map;
   }, [photos]);
 
-  useEffect(() => { photoFlatIndexRef.current = photoFlatIndex; }, [photoFlatIndex]);
+  // なぞり選択の当たり判定用：画面に並んでいる順の番号
+  const displayIndex = useMemo(() => {
+    const map = new Map();
+    displayPhotos.forEach((p, i) => map.set(p.id, i));
+    return map;
+  }, [displayPhotos]);
+  useEffect(() => { photoFlatIndexRef.current = displayIndex; }, [displayIndex]);
+
+  // セルのタップ。MediaCell は onPress が変わっても描き直さない（似た写真の表示に切り替えても
+  // 同じ写真のセルは描き直されない）ので、その時点の状態は ref から読む
+  const viewerIndexRef = useRef(new Map());
+  const similarOnRef = useRef(false);
+  const similarGroupsRef = useRef([]);
+  useEffect(() => { viewerIndexRef.current = photoFlatIndex; }, [photoFlatIndex]);
+  useEffect(() => {
+    similarOnRef.current = similarOn;
+    similarGroupsRef.current = similarGroups;
+  }, [similarOn, similarGroups]);
+
+  const handleCellPress = useCallback((photo) => {
+    if (isSelectingRef.current) {
+      setSelectedIds(prev => {
+        const next = new Set(prev);
+        next.has(photo.id) ? next.delete(photo.id) : next.add(photo.id);
+        return next;
+      });
+      return;
+    }
+    // 似た写真の表示中は、そのグループの写真だけをビューアで左右に見られるようにする
+    if (similarOnRef.current) {
+      const group = similarGroupsRef.current.find(g => g.some(p => p.id === photo.id));
+      if (group) {
+        navigation.navigate('PhotoViewer', {
+          albumId,
+          sortMode: sortModeRef.current,
+          photoIds: group.map(p => p.id),
+          initialIndex: Math.max(0, group.findIndex(p => p.id === photo.id)),
+        });
+        return;
+      }
+    }
+    navigation.navigate('PhotoViewer', {
+      albumId,
+      initialIndex: viewerIndexRef.current.get(photo.id) ?? 0,
+      sortMode: sortModeRef.current,
+    });
+  }, [albumId, navigation]);
+
+  // ── 似た写真：特徴量がまだのものを計算し、近い組み合わせを求める ──────────────
+  // 計算は1枚ずつ（ネイティブ側も直列）。計算中も画面は操作できる。
+  // 写真が増えた時（取り込み）だけやり直す。削除はグループを作り直すだけで済む
+  useEffect(() => () => { similarRunRef.current++; }, []); // 画面を閉じたら止める
+
+  useEffect(() => {
+    if (!similarOn) {
+      similarRunRef.current++; // 計算中なら止める（計算済みの特徴量は保存されているので、次は続きから）
+      setSimilarStatus(null);
+      return;
+    }
+    if (!FeaturePrint.isAvailable) {
+      setSimilarStatus({ phase: 'unavailable' });
+      return;
+    }
+    const covered = similarResult?.ids;
+    const needs = !covered || photos.some(p =>
+      !covered.has(p.id) &&
+      !similarSkipRef.current.has(p.id) &&
+      (p.media_type !== 'video' || p.thumbnail)
+    );
+    if (!needs) return;
+    if (similarRunningRef.current) {
+      similarPendingRef.current = true;
+      return;
+    }
+    const snapshot = photos;
+    const run = ++similarRunRef.current;
+    const cancelled = () => run !== similarRunRef.current;
+    similarRunningRef.current = true;
+    findSimilarPairsForAlbum(albumId, {
+      onProgress: (current, total) => {
+        if (!cancelled()) setSimilarStatus({ phase: 'checking', current, total });
+      },
+      onPhase: () => { if (!cancelled()) setSimilarStatus({ phase: 'grouping' }); },
+      onFailed: id => similarSkipRef.current.add(id),
+      isCancelled: cancelled,
+    })
+      .then(res => {
+        if (!res || cancelled()) return;
+        // 比べられなかった写真は次から対象外にする（同じ計算をくり返さないため）
+        for (const p of snapshot) if (!res.ids.has(p.id)) similarSkipRef.current.add(p.id);
+        setSimilarResult(res);
+        setSimilarStatus(null);
+      })
+      .catch(e => {
+        console.warn('[Similar]', e?.message ?? String(e));
+        if (!cancelled()) setSimilarStatus({ phase: 'error' });
+      })
+      .finally(() => {
+        similarRunningRef.current = false;
+        if (similarPendingRef.current) {
+          similarPendingRef.current = false;
+          setSimilarTick(t => t + 1);
+        }
+      });
+  }, [similarOn, photos, similarResult, albumId, similarTick]);
+
+  const similarStatusText = !similarOn ? '' :
+    similarStatus?.phase === 'checking' ? `${similarStatus.current}/${similarStatus.total}枚を確認中` :
+    similarStatus?.phase === 'grouping' ? '似た写真を探しています…' :
+    similarStatus?.phase === 'unavailable' ? 'このアプリには似た写真の機能が入っていません' :
+    similarStatus?.phase === 'error' ? '似た写真を探せませんでした' :
+    similarResult ? `${similarGroups.length}グループ` : '';
 
   // Precompute cumulative y-offsets for each displayData row for calculation-based hit testing
   useEffect(() => {
@@ -513,13 +672,6 @@ export default function AlbumDetailView({ navigation, route }) {
     setSelectedIds(new Set());
   }
 
-  function toggleSelect(id) {
-    setSelectedIds(prev => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
-  }
 
   function showSortPicker() {
     const opts = ['キャンセル', '追加日', '撮影日', '手動'];
@@ -543,7 +695,11 @@ export default function AlbumDetailView({ navigation, route }) {
     if (Platform.OS === 'ios') {
       ActionSheetIOS.showActionSheetWithOptions(
         {
-          options: ['キャンセル', '写真・動画を追加', 'サブアルバムを作成', '並び順を変更', '写真アプリに書き出し', 'ZIPでエクスポート'],
+          options: [
+            'キャンセル', '写真・動画を追加', 'サブアルバムを作成', '並び順を変更', '写真アプリに書き出し', 'ZIPでエクスポート',
+            // 開発用（Metro につないでいる時だけ）：似た写真の検出の試作。結果は Metro のログに出る
+            ...(__DEV__ ? ['[開発] 似た写真をログに出す'] : []),
+          ],
           cancelButtonIndex: 0,
         },
         (i) => {
@@ -552,6 +708,12 @@ export default function AlbumDetailView({ navigation, route }) {
           if (i === 3) showSortPicker();
           if (i === 4) promptExportToPhotos({ id: albumId, name: albumName }, setPhotosExportProgress);
           if (i === 5) handleExport();
+          if (__DEV__ && i === 6) {
+            showToast('似た写真を計算中…（Metro のログを見てください）');
+            debugLogSimilarInAlbum(albumId)
+              .then(() => showToast('似た写真の計算が終わりました'))
+              .catch(e => console.warn('[Similar]', e?.message ?? String(e)));
+          }
         }
       );
     } else {
@@ -884,6 +1046,34 @@ export default function AlbumDetailView({ navigation, route }) {
             </TouchableOpacity>
           ))}
         </View>
+
+        <View style={styles.similarRow}>
+          <TouchableOpacity
+            style={[styles.similarToggle, similarOn && styles.similarToggleOn]}
+            onPress={() => setSimilarOn(v => !v)}
+            activeOpacity={0.7}
+          >
+            <Ionicons name="copy-outline" size={14} color={similarOn ? '#111111' : '#EBEBF5'} />
+            <Text style={[styles.similarToggleText, similarOn && styles.similarToggleTextOn]}>似た写真</Text>
+          </TouchableOpacity>
+          {similarStatusText !== '' && (
+            <Text style={styles.similarStatus} numberOfLines={1}>{similarStatusText}</Text>
+          )}
+        </View>
+
+        {/* 開発用だけ：しきい値をその場で動かしてグループを作り直す */}
+        {__DEV__ && similarOn && (
+          <View style={styles.devSlider}>
+            <DevSlider
+              label="[開発] しきい値"
+              value={similarThreshold}
+              min={DEV_THRESHOLD_MIN}
+              max={DEV_THRESHOLD_MAX}
+              step={0.01}
+              onChange={setSimilarThreshold}
+            />
+          </View>
+        )}
       </View>
 
       <View
@@ -935,14 +1125,7 @@ export default function AlbumDetailView({ navigation, route }) {
                     cellW={CELL_W}
                     isSelecting={isSelecting}
                     isSelected={selectedIds.has(photo.id)}
-                    onPress={() => {
-                      if (isSelecting) {
-                        toggleSelect(photo.id);
-                      } else {
-                        const flatIdx = photoFlatIndex.get(photo.id) ?? 0;
-                        navigation.navigate('PhotoViewer', { albumId, initialIndex: flatIdx, sortMode });
-                      }
-                    }}
+                    onPress={handleCellPress}
                     onLongPress={openPreview}
                     onPressOut={handleCellPressOut}
                   />
@@ -953,12 +1136,22 @@ export default function AlbumDetailView({ navigation, route }) {
               </View>
             );
           }}
-          ListEmptyComponent={
+          ListEmptyComponent={similarOn ? (
+            <View style={styles.empty}>
+              <Text style={styles.emptyText}>
+                {similarStatus?.phase === 'unavailable' || similarStatus?.phase === 'error'
+                  ? similarStatusText
+                  : similarResult && !similarStatus
+                    ? '似た写真は見つかりませんでした'
+                    : '似た写真を探しています…'}
+              </Text>
+            </View>
+          ) : (
             <View style={styles.empty}>
               <Text style={styles.emptyText}>写真・動画がありません</Text>
               <Text style={styles.emptyHint}>+ をタップして追加</Text>
             </View>
-          }
+          )}
           ItemSeparatorComponent={() => <View style={{ height: CELL_GAP }} />}
         />
       </View>
@@ -1180,4 +1373,19 @@ const styles = StyleSheet.create({
   empty: { alignItems: 'center', marginTop: 80 },
   emptyText: { color: '#8E8E93', fontSize: 17, marginBottom: 8 },
   emptyHint: { color: '#636366', fontSize: 13 },
+  similarRow: { flexDirection: 'row', alignItems: 'center', marginTop: 8, gap: 10 },
+  similarToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    backgroundColor: '#2C2C2E',
+  },
+  similarToggleOn: { backgroundColor: '#EBEBF5' },
+  similarToggleText: { color: '#EBEBF5', fontSize: 13, fontWeight: '500' },
+  similarToggleTextOn: { color: '#111111' },
+  similarStatus: { flex: 1, color: '#8E8E93', fontSize: 12 },
+  devSlider: { marginTop: 6 },
 });
