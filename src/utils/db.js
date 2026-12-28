@@ -2,6 +2,8 @@ import * as SQLite from 'expo-sqlite';
 import * as FileSystem from 'expo-file-system/legacy';
 
 let _db = null;
+let _dbPromise = null;
+let _purgePromise = null;
 const PHOTOS_DIR_NAME = 'glimpse_photos/';
 export const TRASH_RETENTION_DAYS = 7;
 export const ORPHAN_ALBUM_ID = 'alb_orphan_restored';
@@ -55,10 +57,23 @@ async function _runMigrations(db) {
   }
 }
 
-export async function getDB() {
-  if (_db) return _db;
-  _db = await SQLite.openDatabaseAsync('glimpse.db');
-  await _db.execAsync(`
+// 起動直後は複数の画面と自動削除が同時に getDB() を呼ぶ。以前は開いている途中で
+// 別の呼び出しがデータベースをもう一度開いたり、表の作成・移行が終わる前のデータベースを
+// 受け取ったりしうる作りだったので、準備は一度だけ行い、全員がその完了を待つようにする
+export function getDB() {
+  if (_db) return Promise.resolve(_db);
+  if (!_dbPromise) {
+    _dbPromise = _openDB().then(
+      db => { _db = db; return db; },
+      e => { _dbPromise = null; throw e; }
+    );
+  }
+  return _dbPromise;
+}
+
+async function _openDB() {
+  const conn = await SQLite.openDatabaseAsync('glimpse.db');
+  await conn.execAsync(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS albums (
       id TEXT PRIMARY KEY,
@@ -88,9 +103,9 @@ export async function getDB() {
   if (!info.exists) {
     await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
   }
-  await _migrateAbsolutePaths(_db);
-  await _runMigrations(_db);
-  return _db;
+  await _migrateAbsolutePaths(conn);
+  await _runMigrations(conn);
+  return conn;
 }
 
 // ─── Albums ──────────────────────────────────────────────────────────────────
@@ -329,7 +344,15 @@ export function onTrashChanged(listener) {
 
 // Permanently deletes trash items older than TRASH_RETENTION_DAYS. Safe to call
 // repeatedly (e.g. on every app launch/foreground); it's a no-op when nothing has expired.
-export async function purgeExpiredTrash() {
+// 起動時と前面復帰時が続いた場合などに二重に走らないよう、実行中ならその完了を待つだけにする
+export function purgeExpiredTrash() {
+  if (!_purgePromise) {
+    _purgePromise = _purgeExpiredTrash().finally(() => { _purgePromise = null; });
+  }
+  return _purgePromise;
+}
+
+async function _purgeExpiredTrash() {
   const db = await getDB();
   const cutoff = Math.floor(Date.now() / 1000) - TRASH_RETENTION_DAYS * 86400;
   const rows = await db.getAllAsync(

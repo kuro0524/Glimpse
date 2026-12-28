@@ -71,10 +71,11 @@ function PhotoPage({ photo, onTap, pageW, pageH }) {
 }
 
 function VideoPage({ photo, isActive, isMuted, onTap, pageW, pageH }) {
+  // ここでは再生しない。前後のページ（画面外）の動画まで再生・デコードが始まってしまうため、
+  // 再生は下の isActive の時だけにする
   const player = useVideoPlayer(photo.uri, p => {
     p.loop = true;
     p.muted = true;
-    p.play();
   });
 
   useEffect(() => {
@@ -113,7 +114,14 @@ export default function PhotoViewerView({ navigation, route }) {
   const [showUI, setShowUI] = useState(true);
   const [isFavorite, setIsFavorite] = useState(false);
   const [isMuted, setIsMuted] = useState(true);
+  const [isDeleting, setIsDeleting] = useState(false);
   const flatListRef = useRef(null);
+  // 非同期の処理（削除の確認ダイアログのあとなど）からでも最新の値を読めるようにする
+  const photosRef = useRef(photos);
+  const currentIndexRef = useRef(currentIndex);
+  const isDeletingRef = useRef(false);
+  photosRef.current = photos;
+  currentIndexRef.current = currentIndex;
 
   useEffect(() => {
     db.getPhotos(albumId, sortMode).then(data => {
@@ -150,26 +158,49 @@ export default function PhotoViewerView({ navigation, route }) {
     );
   }
 
-  async function handleDelete() {
-    const photo = photos[currentIndex];
+  function handleDelete() {
+    if (isDeletingRef.current) return;
+    // 削除するのは、ボタンを押した時に表示していたもの（idで覚えておく）
+    const photo = photosRef.current[currentIndexRef.current];
     if (!photo) return;
     Alert.alert('削除', 'この写真・動画を削除しますか？', [
       {
         text: '削除',
         style: 'destructive',
         onPress: async () => {
-          await db.deletePhotos([photo.id]);
-          const newPhotos = photos.filter((_, i) => i !== currentIndex);
-          if (newPhotos.length === 0) {
-            navigation.goBack();
-            return;
+          if (isDeletingRef.current) return;
+          isDeletingRef.current = true;
+          setIsDeleting(true);
+          try {
+            await db.deletePhotos([photo.id]);
+            // 待っている間に一覧や表示位置が変わっていることがあるので、最新の値から計算し直す
+            const latest = photosRef.current;
+            const removedIdx = latest.findIndex(p => p.id === photo.id);
+            if (removedIdx === -1) return;
+            const newPhotos = latest.filter(p => p.id !== photo.id);
+            if (newPhotos.length === 0) {
+              navigation.goBack();
+              return;
+            }
+            const cur = currentIndexRef.current;
+            const shifted = removedIdx < cur ? cur - 1 : cur;
+            const newIndex = Math.max(0, Math.min(shifted, newPhotos.length - 1));
+            photosRef.current = newPhotos;
+            currentIndexRef.current = newIndex;
+            setPhotos(newPhotos);
+            setCurrentIndex(newIndex);
+            requestAnimationFrame(() => {
+              // 画面を閉じた後や、一覧がさらに変わった後は何もしない
+              const len = photosRef.current.length;
+              if (!flatListRef.current || newIndex >= len) return;
+              flatListRef.current.scrollToIndex({ index: newIndex, animated: false });
+            });
+          } catch (e) {
+            Alert.alert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
+          } finally {
+            isDeletingRef.current = false;
+            setIsDeleting(false);
           }
-          const newIndex = Math.min(currentIndex, newPhotos.length - 1);
-          setPhotos(newPhotos);
-          setCurrentIndex(newIndex);
-          setTimeout(() => {
-            flatListRef.current?.scrollToIndex({ index: newIndex, animated: false });
-          }, 0);
         },
       },
       { text: 'キャンセル', style: 'cancel' },
@@ -204,6 +235,13 @@ export default function PhotoViewerView({ navigation, route }) {
         pagingEnabled
         showsHorizontalScrollIndicator={false}
         keyExtractor={p => p.id}
+        // 標準設定（windowSize 21）だと前後10ページずつ、動画プレイヤーと元サイズの画像を
+        // 持ち続けてメモリを圧迫する。表示中＋前後1ページだけにする
+        windowSize={3}
+        initialNumToRender={1}
+        maxToRenderPerBatch={2}
+        removeClippedSubviews
+        extraData={`${currentIndex}-${isMuted}`}
         renderItem={({ item, index }) => {
           if (item.media_type === 'video') {
             return (
@@ -262,7 +300,12 @@ export default function PhotoViewerView({ navigation, route }) {
                   color={isFavorite ? '#FF453A' : '#EBEBF5'}
                 />
               </TouchableOpacity>
-              <TouchableOpacity style={styles.footerBtn} onPress={handleDelete} activeOpacity={0.6}>
+              <TouchableOpacity
+                style={[styles.footerBtn, isDeleting && { opacity: 0.3 }]}
+                onPress={handleDelete}
+                disabled={isDeleting}
+                activeOpacity={0.6}
+              >
                 <Ionicons name="trash-outline" size={26} color="#FF453A" />
               </TouchableOpacity>
             </View>

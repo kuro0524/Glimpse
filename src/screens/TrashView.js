@@ -132,8 +132,14 @@ export default function TrashView({ navigation }) {
     cellWRef.current = CELL_W;
   }, [NUM_COLS, CELL_W]);
 
+  // 画面表示時と自動削除の通知で loadData が重なることがあるので、一番新しい結果だけを使う
+  const loadSeqRef = useRef(0);
+  // 完全削除・復元の二重実行を防ぐ
+  const isBusyRef = useRef(false);
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     const data = await db.getDeletedPhotos();
+    if (seq !== loadSeqRef.current) return;
     setItems(data);
     setSelectedIds(prev => {
       if (prev.size === 0) return prev;
@@ -354,7 +360,8 @@ export default function TrashView({ navigation }) {
   const hasSelection = selectedIds.size > 0;
 
   async function handleRestoreSelected() {
-    if (!hasSelection) return;
+    if (!hasSelection || isBusyRef.current) return;
+    isBusyRef.current = true;
     const idsToRestore = [...selectedIds];
     const total = idsToRestore.length;
     setRestoreProgress({ visible: true, current: 0, total });
@@ -369,7 +376,11 @@ export default function TrashView({ navigation }) {
       setRestoreProgress({ visible: false, current: 0, total: 0 });
     }
     cancelSelect();
-    await loadData();
+    try {
+      await loadData();
+    } finally {
+      isBusyRef.current = false;
+    }
   }
 
   function handleDeleteSelected() {
@@ -382,6 +393,8 @@ export default function TrashView({ navigation }) {
           text: '完全に削除',
           style: 'destructive',
           onPress: async () => {
+            if (isBusyRef.current) return;
+            isBusyRef.current = true;
             const idsToDelete = [...selectedIds];
             const total = idsToDelete.length;
             setDeleteProgress({ visible: true, current: 0, total });
@@ -396,7 +409,11 @@ export default function TrashView({ navigation }) {
               setDeleteProgress({ visible: false, current: 0, total: 0 });
             }
             cancelSelect();
-            await loadData();
+            try {
+              await loadData();
+            } finally {
+              isBusyRef.current = false;
+            }
           },
         },
         { text: 'キャンセル', style: 'cancel' },

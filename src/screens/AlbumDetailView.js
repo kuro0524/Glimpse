@@ -231,6 +231,8 @@ export default function AlbumDetailView({ navigation, route }) {
   const autoScrollTimerRef = useRef(null);
   const pendingStartIdxRef = useRef(-1);
   const isExportingRef = useRef(false);
+  const deletingIdsRef = useRef(new Set());
+  const isBulkDeletingRef = useRef(false);
   const cellYOffsetsRef = useRef([]);
   const containerWidthRef = useRef(0);
   const photoFlatIndexRef = useRef(new Map());
@@ -431,11 +433,16 @@ export default function AlbumDetailView({ navigation, route }) {
   })).current;
   // ──────────────────────────────────────────────────────────────────────────
 
+  // 削除を続けると loadData が重なって走る。後から始めた読み込みより先に始めた読み込みの方が
+  // 遅く終わると、削除した写真が一覧に戻ってしまうので、一番新しい読み込みの結果だけを使う
+  const loadSeqRef = useRef(0);
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     const [p, s] = await Promise.all([
       db.getPhotos(albumId, sortMode),
       db.getAlbums(albumId),
     ]);
+    if (seq !== loadSeqRef.current) return;
     setPhotos(p);
     setSubAlbums(s);
   }, [albumId, sortMode]);
@@ -709,12 +716,17 @@ export default function AlbumDetailView({ navigation, route }) {
 
   async function deleteOne(photo) {
     // ゴミ箱に移すだけなので確認は出さない（7日間は復元できる）
+    // 同じ写真の削除が二重に走らないようにする（別の写真は続けて削除できる）
+    if (deletingIdsRef.current.has(photo.id)) return;
+    deletingIdsRef.current.add(photo.id);
     try {
       await db.deletePhotos([photo.id]);
       await loadData();
       showToast('ゴミ箱に移動しました');
     } catch (e) {
       Alert.alert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
+    } finally {
+      deletingIdsRef.current.delete(photo.id);
     }
   }
 
@@ -769,6 +781,9 @@ export default function AlbumDetailView({ navigation, route }) {
         text: '削除',
         style: 'destructive',
         onPress: async () => {
+          // 確認ダイアログが二重に出て両方とも押された場合などに、まとめて削除が重ならないようにする
+          if (isBulkDeletingRef.current) return;
+          isBulkDeletingRef.current = true;
           const idsToDelete = [...selectedIds];
           const total = idsToDelete.length;
           setDeleteProgress({ visible: true, current: 0, total });
@@ -783,7 +798,11 @@ export default function AlbumDetailView({ navigation, route }) {
             setDeleteProgress({ visible: false, current: 0, total: 0 });
           }
           cancelSelect();
-          await loadData();
+          try {
+            await loadData();
+          } finally {
+            isBulkDeletingRef.current = false;
+          }
         },
       },
       { text: 'キャンセル', style: 'cancel' },
