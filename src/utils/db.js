@@ -1,5 +1,6 @@
 import * as SQLite from 'expo-sqlite';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as FeaturePrint from '../../modules/feature-print';
 
 let _db = null;
 let _dbPromise = null;
@@ -121,7 +122,47 @@ async function _openDB() {
   }
   await _migrateAbsolutePaths(conn);
   await _runMigrations(conn);
+  // 起動のたびに（データベースを開いた直後＝ -wal / -shm もできた後で）バックアップ除外を付け直す。
+  // 失敗してもアプリの動作は止めない
+  applyBackupExclusion().catch(e => console.warn('[Backup] 除外の設定に失敗しました', e?.message ?? String(e)));
   return conn;
+}
+
+// ─── iCloud バックアップからの除外 ────────────────────────────────────────────
+
+const DB_NAME = 'glimpse.db';
+
+function sqliteDir() {
+  // expo-sqlite の既定の保存先（documentDirectory/SQLite）
+  return `${FileSystem.documentDirectory}SQLite`;
+}
+
+// 除外するもの：写真・動画・サムネイルのフォルダ、データベースのフォルダ、
+// データベース本体と関連ファイル（無いものはネイティブ側で飛ばす）
+export function backupExclusionPaths() {
+  const db = `${sqliteDir()}/${DB_NAME}`;
+  return [
+    photosDir(),
+    sqliteDir(),
+    db,
+    `${db}-wal`,
+    `${db}-shm`,
+    `${db}-journal`,
+  ];
+}
+
+// フォルダに付けた設定は、後からその中に入ったファイル（新しく取り込んだ写真など）にも効く
+export async function applyBackupExclusion() {
+  const result = await FeaturePrint.excludeFromBackup(backupExclusionPaths());
+  if (__DEV__) {
+    if (result == null) {
+      console.log('[Backup] このアプリにはバックアップ除外の機能がありません（作り直す前の開発用アプリ）');
+    } else {
+      const short = p => p.replace(FileSystem.documentDirectory, '');
+      console.log('[Backup] バックアップから除外:', Object.entries(result).map(([p, v]) => `${short(p)}=${v}`).join(', '));
+    }
+  }
+  return result;
 }
 
 // ─── Albums ──────────────────────────────────────────────────────────────────
@@ -493,6 +534,8 @@ export async function wipeAllData() {
   const dir = photosDir();
   try { await FileSystem.deleteAsync(dir, { idempotent: true }); } catch (_) {}
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+  // フォルダを作り直したので、除外の設定も付け直す（復元の時もここを通る）
+  try { await applyBackupExclusion(); } catch (_) {}
 }
 
 export async function restoreFromPayload(payload) {

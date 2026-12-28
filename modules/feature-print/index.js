@@ -84,3 +84,22 @@ export async function indexFindNeighbors(maxDistance, k) {
   }
   return pairs;
 }
+
+// ── iCloud バックアップからの除外 ─────────────────────────────────────────
+// 古い開発用アプリ（この関数を入れる前に作ったもの）や Expo Go には関数が無い。
+// その場合は何もせず null を返す（落とさない）。
+export function canExcludeFromBackup() {
+  return typeof Native?.excludeFromBackup === 'function';
+}
+
+// 戻り値: { パス: 除外されているか } / 関数が無い時は null
+export async function excludeFromBackup(paths) {
+  if (!canExcludeFromBackup()) return null;
+  return Native.excludeFromBackup(paths);
+}
+
+// 確認用（設定は変えずに読むだけ）。関数が無い時は null
+export async function isExcludedFromBackup(paths) {
+  if (typeof Native?.isExcludedFromBackup !== 'function') return null;
+  return Native.isExcludedFromBackup(paths);
+}

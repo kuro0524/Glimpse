@@ -72,6 +72,43 @@ public class FeaturePrintModule: Module {
       }
     }.runOnQueue(queue)
 
+    // ── iCloud バックアップからの除外 ─────────────────────────────────────
+    // 写真フォルダやデータベースを iPhone のバックアップに入れないようにする。
+    // フォルダに付けるとその中身（後から増えたファイルも）まとめて除外される。
+    // ファイルを作り直すと消えることがあるので、アプリ起動のたびに付け直す。
+    // 戻り値: { パス: 除外されているか }。存在しないパスは false
+    AsyncFunction("excludeFromBackup") { (paths: [String]) -> [String: Bool] in
+      var results: [String: Bool] = [:]
+      for path in paths {
+        var url = Self.url(from: path)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+          results[path] = false
+          continue
+        }
+        do {
+          var values = URLResourceValues()
+          values.isExcludedFromBackup = true
+          try url.setResourceValues(values)
+          url.removeAllCachedResourceValues()
+          results[path] = try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup ?? false
+        } catch {
+          results[path] = false
+        }
+      }
+      return results
+    }
+
+    // 確認用：除外の設定が付いているかだけを読む（設定は変えない）
+    AsyncFunction("isExcludedFromBackup") { (paths: [String]) -> [String: Bool] in
+      var results: [String: Bool] = [:]
+      for path in paths {
+        var url = Self.url(from: path)
+        url.removeAllCachedResourceValues()
+        results[path] = (try? url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) ?? false
+      }
+      return results
+    }
+
     // 確認用：2枚の画像について、Vision の computeDistance と上の distance が同じ値になるかを返す
     AsyncFunction("verifyDistance") { (pathA: String, pathB: String, maxPixelSize: Int) -> [String: Double] in
       return try autoreleasepool {
