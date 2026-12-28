@@ -27,6 +27,7 @@ import AlbumPickerModal from '../components/AlbumPickerModal';
 import ProgressModal from '../components/ProgressModal';
 import { promptExportToPhotos } from '../utils/photosExport';
 import LongPressMenu, { openMenu } from '../components/LongPressMenu';
+import MediaPreviewModal from '../components/MediaPreviewModal';
 
 const CELL_GAP = 2;
 const SECTION_HEADER_HEIGHT = 36; // styles.sectionHeader の height と必ず揃える
@@ -79,17 +80,19 @@ function groupPhotosByDate(photos, dateField) {
 // なぞり選択を始めるのに必要な横方向の移動量
 const DRAG_START_DX = 15;
 
-function MediaCellInner({ photo, isSelecting, isSelected, onPress, menu, cellW }) {
+// onLongPress / onPressOut は親で useCallback した変わらない関数を渡す（下の memo では比べていない）
+function MediaCellInner({ photo, isSelecting, isSelected, onPress, onLongPress, onPressOut, cellW }) {
   const [broken, setBroken] = useState(false);
   const isVideo = photo.media_type === 'video';
   const displayUri = photo.thumbnailUri ?? photo.uri;
 
   return (
-    <LongPressMenu menu={isSelecting ? null : menu} style={{ width: cellW, height: cellW }}>
     <TouchableOpacity
       style={[styles.cellBase, { width: cellW, height: cellW }]}
       onPress={onPress}
-      onLongPress={isSelecting ? undefined : () => openMenu(menu)}
+      // 長押しで拡大表示。長押しした時は onPress（選択の切り替え・ビューアを開く）は呼ばれない
+      onLongPress={() => onLongPress(photo)}
+      onPressOut={onPressOut}
       delayLongPress={350}
       activeOpacity={0.8}
     >
@@ -132,7 +135,6 @@ function MediaCellInner({ photo, isSelecting, isSelected, onPress, menu, cellW }
         </View>
       )}
     </TouchableOpacity>
-    </LongPressMenu>
   );
 }
 
@@ -232,6 +234,9 @@ export default function AlbumDetailView({ navigation, route }) {
   const pendingStartIdxRef = useRef(-1);
   const isExportingRef = useRef(false);
   const deletingIdsRef = useRef(new Set());
+  // 長押しの拡大表示。{ photo, showActions, openedAt } か null。同時に1枚だけ
+  const [preview, setPreview] = useState(null);
+  const previewRef = useRef(null);
   const isBulkDeletingRef = useRef(false);
   const cellYOffsetsRef = useRef([]);
   const containerWidthRef = useRef(0);
@@ -382,6 +387,8 @@ export default function AlbumDetailView({ navigation, route }) {
     onMoveShouldSetPanResponder: () => false,
     onMoveShouldSetPanResponderCapture: (evt, gestureState) => {
       if (!isSelectingRef.current) return false;
+      // 拡大表示を出している間はなぞり選択を始めない
+      if (previewRef.current) return false;
       const adx = Math.abs(gestureState.dx);
       const ady = Math.abs(gestureState.dy);
       // はっきり横に動かした時だけ始める。縦に動かし始めた時は必ずスクロールに任せる
@@ -685,20 +692,6 @@ export default function AlbumDetailView({ navigation, route }) {
     });
   }
 
-  // 写真を長押ししたときのメニュー
-  function buildPhotoMenu(photo) {
-    return {
-      actions: [
-        { id: 'save', title: 'カメラロールに保存', image: 'square.and.arrow.down' },
-        { id: 'delete', title: '削除', image: 'trash', destructive: true },
-      ],
-      onAction: (id) => {
-        if (id === 'save') saveOneToPhotos(photo);
-        if (id === 'delete') deleteOne(photo);
-      },
-    };
-  }
-
   async function saveOneToPhotos(photo) {
     const { status } = await MediaLibrary.requestPermissionsAsync(true);
     if (status !== 'granted') {
@@ -713,6 +706,30 @@ export default function AlbumDetailView({ navigation, route }) {
       Alert.alert('エラー', `保存に失敗しました。\n${e?.message ?? String(e)}`);
     }
   }
+
+  // ── 長押しの拡大表示 ──────────────────────────────────────────────────────
+  // ふだん：保存・削除ボタン付きで出し、指を離しても残す（外をタップで閉じる）
+  // 複数選択中：ボタンなしで出し、指を離したら閉じる
+  const openPreview = useCallback((photo) => {
+    if (previewRef.current) return;
+    const p = { photo, showActions: !isSelectingRef.current, openedAt: Date.now() };
+    previewRef.current = p;
+    setPreview(p);
+  }, []);
+
+  const closePreview = useCallback(() => {
+    previewRef.current = null;
+    setPreview(null);
+  }, []);
+
+  const handleCellPressOut = useCallback(() => {
+    const p = previewRef.current;
+    if (!p || p.showActions) return;
+    // 拡大表示を出した瞬間に iOS がタッチを打ち切ることがあり、その時も onPressOut が来る。
+    // 出してすぐの onPressOut は無視する（その場合は外をタップすれば閉じる）
+    if (Date.now() - p.openedAt < 150) return;
+    closePreview();
+  }, [closePreview]);
 
   async function deleteOne(photo) {
     // ゴミ箱に移すだけなので確認は出さない（7日間は復元できる）
@@ -926,7 +943,8 @@ export default function AlbumDetailView({ navigation, route }) {
                         navigation.navigate('PhotoViewer', { albumId, initialIndex: flatIdx, sortMode });
                       }
                     }}
-                    menu={buildPhotoMenu(photo)}
+                    onLongPress={openPreview}
+                    onPressOut={handleCellPressOut}
                   />
                 ))}
                 {Array(NUM_COLS - item.photos.length).fill(null).map((_, i) => (
@@ -972,6 +990,16 @@ export default function AlbumDetailView({ navigation, route }) {
         <Animated.View style={[styles.toast, { opacity: toastOpacity, bottom: Math.max(insets.bottom, 16) + 64 }]}>
           <Text style={styles.toastText}>{toastMessage}</Text>
         </Animated.View>
+      )}
+
+      {preview && (
+        <MediaPreviewModal
+          photo={preview.photo}
+          showActions={preview.showActions}
+          onClose={closePreview}
+          onSave={() => { const p = preview.photo; closePreview(); saveOneToPhotos(p); }}
+          onDelete={() => { const p = preview.photo; closePreview(); deleteOne(p); }}
+        />
       )}
 
       <ProgressModal
