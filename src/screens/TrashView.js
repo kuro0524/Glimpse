@@ -24,8 +24,8 @@ function daysRemaining(deletedAt) {
   return Math.max(0, Math.ceil(secondsLeft / 86400));
 }
 
-// 縦方向のなぞり選択を始めるまでに指を止める時間
-const HOLD_TO_DRAG_MS = 220;
+// なぞり選択を始めるのに必要な横方向の移動量
+const DRAG_START_DX = 15;
 
 function TrashCellInner({ photo, isSelecting, isSelected, onPress, onLongPress, cellW }) {
   const [broken, setBroken] = useState(false);
@@ -106,6 +106,8 @@ export default function TrashView({ navigation }) {
   const containerWidthRef = useRef(0);
   const numColsRef = useRef(NUM_COLS);
   const cellWRef = useRef(CELL_W);
+  // 選択モードに入る／出る直前のスクロール位置（切り替え後にここへ戻す）
+  const pendingOffsetRef = useRef(null);
 
   const isSelectingRef = useRef(false);
   const selectedIdsRef = useRef(new Set());
@@ -119,8 +121,7 @@ export default function TrashView({ navigation }) {
   const lastPageXRef = useRef(0);
   const lastPageYRef = useRef(0);
   const autoScrollTimerRef = useRef(null);
-  const touchStartRef = useRef({ x: 0, y: 0 });
-  const touchDownTimeRef = useRef(0);
+  const pendingStartIdxRef = useRef(-1);
   // ──────────────────────────────────────────────────────────────────────────
 
   useEffect(() => { isSelectingRef.current = isSelecting; }, [isSelecting]);
@@ -153,6 +154,26 @@ export default function TrashView({ navigation }) {
     return db.onTrashChanged(loadData);
   }, [loadData]);
 
+  // 「選択」を押すとヘッダーが組み直されて一覧が先頭に戻るので、
+  // 切り替えの前に位置を覚えておき、切り替えのあとに戻す
+  const beginSelecting = useCallback((initialId) => {
+    pendingOffsetRef.current = scrollOffsetRef.current;
+    setIsSelecting(true);
+    if (initialId != null) setSelectedIds(new Set([initialId]));
+  }, []);
+
+  useEffect(() => {
+    const offset = pendingOffsetRef.current;
+    if (offset == null) return;
+    pendingOffsetRef.current = null;
+    const restore = () => flatListRef.current?.scrollToOffset({ offset, animated: false });
+    restore();
+    // ネイティブ側がヘッダーを組み直したあとにもう一度戻す
+    const raf = requestAnimationFrame(restore);
+    const timer = setTimeout(restore, 60);
+    return () => { cancelAnimationFrame(raf); clearTimeout(timer); };
+  }, [isSelecting]);
+
   useLayoutEffect(() => {
     if (isSelecting) {
       navigation.setOptions({
@@ -170,7 +191,7 @@ export default function TrashView({ navigation }) {
         headerLeft: undefined,
         headerRight: () => (
           items.length > 0 ? (
-            <TouchableOpacity onPress={() => setIsSelecting(true)} style={styles.textBtn}>
+            <TouchableOpacity onPress={() => beginSelecting()} style={styles.textBtn}>
               <Text style={styles.textBtnLabel}>選択</Text>
             </TouchableOpacity>
           ) : null
@@ -180,6 +201,7 @@ export default function TrashView({ navigation }) {
   }, [navigation, isSelecting, selectedIds.size, items.length]);
 
   function cancelSelect() {
+    pendingOffsetRef.current = scrollOffsetRef.current;
     setIsSelecting(false);
     setSelectedIds(new Set());
   }
@@ -193,6 +215,17 @@ export default function TrashView({ navigation }) {
   }
 
   // ── drag-to-select helpers ────────────────────────────────────────────────
+  // 一覧の位置を測り直す。選択モードの操作バーが出ると高さが変わるので、
+  // なぞり始めにも毎回やり直して座標の計算をずらさないようにする
+  const measureContainer = useCallback(() => {
+    containerRef.current?.measureInWindow((x, y, w, h) => {
+      containerLeftRef.current = x;
+      containerTopRef.current = y;
+      containerHeightRef.current = h;
+      containerWidthRef.current = w;
+    });
+  }, []);
+
   const getCellIndex = useCallback((pageX, pageY) => {
     const nc = numColsRef.current;
     const cw = cellWRef.current;
@@ -269,24 +302,21 @@ export default function TrashView({ navigation }) {
       if (!isSelectingRef.current) return false;
       const adx = Math.abs(gestureState.dx);
       const ady = Math.abs(gestureState.dy);
-      // 横に動かし始めた → すぐなぞり選択
-      const horizontal = adx >= 8 && ady <= adx;
-      // 指を少し止めてから動かした → 縦方向でもなぞり選択（素早い縦スワイプはスクロール）
-      const heldThenMoved =
-        Date.now() - touchDownTimeRef.current >= HOLD_TO_DRAG_MS && (adx >= 4 || ady >= 4);
-      if (!horizontal && !heldThenMoved) return false;
-      touchStartRef.current = {
-        x: evt.nativeEvent.pageX - gestureState.dx,
-        y: evt.nativeEvent.pageY - gestureState.dy,
-      };
+      // はっきり横に動かした時だけ始める。縦に動かし始めた時は必ずスクロールに任せる
+      if (adx < DRAG_START_DX || adx <= ady * 2) return false;
+      const sx = evt.nativeEvent.pageX - gestureState.dx;
+      const sy = evt.nativeEvent.pageY - gestureState.dy;
+      // 指を置いたのが写真のセルでない時（余白・空きマス）は始めない
+      const startIdx = getCellIndex(sx, sy);
+      if (startIdx === -1) return false;
+      pendingStartIdxRef.current = startIdx;
       return true;
     },
     onPanResponderGrant: (evt) => {
+      // 操作バーの出入りで一覧の位置が変わっているので、ここで測り直す
+      measureContainer();
       const { pageX, pageY } = evt.nativeEvent;
-      const { x: sx, y: sy } = touchStartRef.current;
-      const startIdx = getCellIndex(sx, sy);
-      const curIdx = getCellIndex(pageX, pageY);
-      const si = startIdx !== -1 ? startIdx : curIdx;
+      const si = pendingStartIdxRef.current;
       dragStartIdxRef.current = si;
       dragActiveRef.current = true;
       lastPageXRef.current = pageX;
@@ -295,6 +325,7 @@ export default function TrashView({ navigation }) {
         const itemId = itemsRef.current[si]?.id;
         dragModeRef.current = selectedIdsRef.current.has(itemId) ? 'deselect' : 'select';
         initSelectedRef.current = new Set(selectedIdsRef.current);
+        const curIdx = getCellIndex(pageX, pageY);
         const ci = curIdx !== -1 ? curIdx : si;
         lastCellIdxRef.current = ci;
         applyRangeSelection(si, ci);
@@ -378,15 +409,7 @@ export default function TrashView({ navigation }) {
       <View
         ref={containerRef}
         style={{ flex: 1 }}
-        onLayout={() => {
-          containerRef.current?.measureInWindow((x, y, w, h) => {
-            containerLeftRef.current = x;
-            containerTopRef.current = y;
-            containerHeightRef.current = h;
-            containerWidthRef.current = w;
-          });
-        }}
-        onTouchStart={() => { touchDownTimeRef.current = Date.now(); }}
+        onLayout={measureContainer}
         {...panResponder.panHandlers}
       >
         <FlatList
@@ -406,12 +429,7 @@ export default function TrashView({ navigation }) {
               isSelecting={isSelecting}
               isSelected={selectedIds.has(item.id)}
               onPress={() => { if (isSelecting) toggleSelect(item.id); }}
-              onLongPress={() => {
-                if (!isSelecting) {
-                  setIsSelecting(true);
-                  setSelectedIds(new Set([item.id]));
-                }
-              }}
+              onLongPress={() => { if (!isSelecting) beginSelecting(item.id); }}
             />
           )}
           ListEmptyComponent={

@@ -29,7 +29,7 @@ import { promptExportToPhotos } from '../utils/photosExport';
 import LongPressMenu, { openMenu } from '../components/LongPressMenu';
 
 const CELL_GAP = 2;
-const SECTION_HEADER_HEIGHT = 36; // paddingTop:16 + fontSize:13 (~lineHeight:8) + paddingBottom:6
+const SECTION_HEADER_HEIGHT = 36; // styles.sectionHeader の height と必ず揃える
 
 function formatDuration(ms) {
   if (!ms) return '';
@@ -76,8 +76,8 @@ function groupPhotosByDate(photos, dateField) {
   ].filter(s => s.items.length > 0);
 }
 
-// 縦方向のなぞり選択を始めるまでに指を止める時間
-const HOLD_TO_DRAG_MS = 220;
+// なぞり選択を始めるのに必要な横方向の移動量
+const DRAG_START_DX = 15;
 
 function MediaCellInner({ photo, isSelecting, isSelected, onPress, menu, cellW }) {
   const [broken, setBroken] = useState(false);
@@ -213,6 +213,8 @@ export default function AlbumDetailView({ navigation, route }) {
   const containerHeightRef = useRef(0);
   const numColsRef = useRef(NUM_COLS);
   const cellWRef = useRef(CELL_W);
+  // 選択モードに入る／出る直前のスクロール位置（切り替え後にここへ戻す）
+  const pendingOffsetRef = useRef(null);
 
   const isSelectingRef = useRef(false);
   const selectedIdsRef = useRef(new Set());
@@ -227,8 +229,7 @@ export default function AlbumDetailView({ navigation, route }) {
   const lastPageXRef = useRef(0);
   const lastPageYRef = useRef(0);
   const autoScrollTimerRef = useRef(null);
-  const touchStartRef = useRef({ x: 0, y: 0 });
-  const touchDownTimeRef = useRef(0);
+  const pendingStartIdxRef = useRef(-1);
   const isExportingRef = useRef(false);
   const cellYOffsetsRef = useRef([]);
   const containerWidthRef = useRef(0);
@@ -287,6 +288,17 @@ export default function AlbumDetailView({ navigation, route }) {
   }, [displayData, CELL_W]);
 
   // ── drag-to-select helpers ────────────────────────────────────────────────
+  // 一覧の位置を測り直す。選択モードの操作バーが出ると高さが変わるので、
+  // なぞり始めにも毎回やり直して座標の計算をずらさないようにする
+  const measureContainer = useCallback(() => {
+    containerRef.current?.measureInWindow((x, y, w, h) => {
+      containerLeftRef.current = x;
+      containerTopRef.current = y;
+      containerHeightRef.current = h;
+      containerWidthRef.current = w;
+    });
+  }, []);
+
   const getCellIndex = useCallback((pageX, pageY) => {
     const nc = numColsRef.current;
     const cw = cellWRef.current;
@@ -370,24 +382,21 @@ export default function AlbumDetailView({ navigation, route }) {
       if (!isSelectingRef.current) return false;
       const adx = Math.abs(gestureState.dx);
       const ady = Math.abs(gestureState.dy);
-      // 横に動かし始めた → すぐなぞり選択
-      const horizontal = adx >= 8 && ady <= adx;
-      // 指を少し止めてから動かした → 縦方向でもなぞり選択（素早い縦スワイプはスクロール）
-      const heldThenMoved =
-        Date.now() - touchDownTimeRef.current >= HOLD_TO_DRAG_MS && (adx >= 4 || ady >= 4);
-      if (!horizontal && !heldThenMoved) return false;
-      touchStartRef.current = {
-        x: evt.nativeEvent.pageX - gestureState.dx,
-        y: evt.nativeEvent.pageY - gestureState.dy,
-      };
+      // はっきり横に動かした時だけ始める。縦に動かし始めた時は必ずスクロールに任せる
+      if (adx < DRAG_START_DX || adx <= ady * 2) return false;
+      const sx = evt.nativeEvent.pageX - gestureState.dx;
+      const sy = evt.nativeEvent.pageY - gestureState.dy;
+      // 指を置いたのが写真のセルでない時（日付見出し・余白・空きマス）は始めない
+      const startIdx = getCellIndex(sx, sy);
+      if (startIdx === -1) return false;
+      pendingStartIdxRef.current = startIdx;
       return true;
     },
     onPanResponderGrant: (evt) => {
+      // 操作バーの出入りで一覧の位置が変わっているので、ここで測り直す
+      measureContainer();
       const { pageX, pageY } = evt.nativeEvent;
-      const { x: sx, y: sy } = touchStartRef.current;
-      const startIdx = getCellIndex(sx, sy);
-      const curIdx = getCellIndex(pageX, pageY);
-      const si = startIdx !== -1 ? startIdx : curIdx;
+      const si = pendingStartIdxRef.current;
       dragStartIdxRef.current = si;
       dragActiveRef.current = true;
       lastPageXRef.current = pageX;
@@ -396,6 +405,7 @@ export default function AlbumDetailView({ navigation, route }) {
         const photoId = photosRef.current[si]?.id;
         dragModeRef.current = selectedIdsRef.current.has(photoId) ? 'deselect' : 'select';
         initSelectedRef.current = new Set(selectedIdsRef.current);
+        const curIdx = getCellIndex(pageX, pageY);
         const ci = curIdx !== -1 ? curIdx : si;
         lastCellIdxRef.current = ci;
         applyRangeSelection(si, ci);
@@ -435,6 +445,25 @@ export default function AlbumDetailView({ navigation, route }) {
     setRefreshKey(k => k + 1);
   }, [loadData]));
 
+  // 「選択」を押すとヘッダーが組み直されて一覧が先頭に戻るので、
+  // 切り替えの前に位置を覚えておき、切り替えのあとに戻す
+  const beginSelecting = useCallback(() => {
+    pendingOffsetRef.current = scrollOffsetRef.current;
+    setIsSelecting(true);
+  }, []);
+
+  useEffect(() => {
+    const offset = pendingOffsetRef.current;
+    if (offset == null) return;
+    pendingOffsetRef.current = null;
+    const restore = () => flatListRef.current?.scrollToOffset({ offset, animated: false });
+    restore();
+    // ネイティブ側がヘッダーを組み直したあとにもう一度戻す
+    const raf = requestAnimationFrame(restore);
+    const timer = setTimeout(restore, 60);
+    return () => { cancelAnimationFrame(raf); clearTimeout(timer); };
+  }, [isSelecting]);
+
   useLayoutEffect(() => {
     if (isSelecting) {
       navigation.setOptions({
@@ -452,7 +481,7 @@ export default function AlbumDetailView({ navigation, route }) {
         headerLeft: undefined,
         headerRight: () => (
           <View style={styles.headerRight}>
-            <TouchableOpacity onPress={() => setIsSelecting(true)} style={styles.textBtn}>
+            <TouchableOpacity onPress={beginSelecting} style={styles.textBtn}>
               <Text style={styles.textBtnLabel}>選択</Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={showAddMenu} style={styles.iconBtn}>
@@ -465,6 +494,7 @@ export default function AlbumDetailView({ navigation, route }) {
   }, [navigation, albumName, isSelecting, selectedIds.size]);
 
   function cancelSelect() {
+    pendingOffsetRef.current = scrollOffsetRef.current;
     setIsSelecting(false);
     setSelectedIds(new Set());
   }
@@ -823,15 +853,7 @@ export default function AlbumDetailView({ navigation, route }) {
       <View
         ref={containerRef}
         style={{ flex: 1 }}
-        onLayout={() => {
-          containerRef.current?.measureInWindow((x, y, w, h) => {
-            containerLeftRef.current = x;
-            containerTopRef.current = y;
-            containerHeightRef.current = h;
-            containerWidthRef.current = w;
-          });
-        }}
-        onTouchStart={() => { touchDownTimeRef.current = Date.now(); }}
+        onLayout={measureContainer}
         {...panResponder.panHandlers}
       >
         <FlatList
@@ -1017,11 +1039,15 @@ const styles = StyleSheet.create({
   subCardCount: { color: '#8E8E93', fontSize: 11, marginTop: 1 },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: '#3A3A3C', marginTop: 12 },
   sectionHeader: {
+    // getCellIndex が決め打ちで使う高さと実際の高さを一致させる
+    // （paddingTop 14 + lineHeight 16 + paddingBottom 6 = SECTION_HEADER_HEIGHT）
+    height: SECTION_HEADER_HEIGHT,
     color: '#8E8E93',
     fontSize: 13,
+    lineHeight: 16,
     fontWeight: '600',
     paddingHorizontal: 12,
-    paddingTop: 16,
+    paddingTop: 14,
     paddingBottom: 6,
     backgroundColor: '#1C1C1E',
   },
