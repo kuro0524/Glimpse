@@ -7,14 +7,10 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#111111"
-    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.totonowanaihibi.glimpse",
+      "deploymentTarget": "16.4",
       "buildNumber": "1",
       "icon": "./assets/icon.png",
       "infoPlist": {
@@ -37,6 +33,17 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#111111",
+          "ios": {
+            "enableFullScreenImage_legacy": true
+          }
+        }
+      ],
       "expo-secure-store",
       "expo-sqlite",
       [
@@ -54,15 +61,7 @@
         }
       ],
       "expo-video",
-      "expo-font",
-      [
-        "expo-build-properties",
-        {
-          "ios": {
-            "deploymentTarget": "15.5"
-          }
-        }
-      ]
+      "expo-font"
     ],
     "extra": {
       "eas": {

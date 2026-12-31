@@ -1,6 +1,6 @@
 // アルバムの写真・動画を、iOSの写真アプリに書き出す。
 // サブアルバムの中身も含めて、まとめて書き出す（ゴミ箱の項目は除く）。
-import * as MediaLibrary from 'expo-media-library';
+import * as MediaLibrary from 'expo-media-library/legacy';
 import * as db from './db';
 import { showAlert } from './appLock';
 
