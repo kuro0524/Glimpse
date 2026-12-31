@@ -72,6 +72,33 @@ async function _runMigrations(db) {
       PRAGMA user_version = 3;
     `);
   }
+
+  if (version < 4) {
+    // 人物ごとの検出に使う顔のデータ。既存の表には触らない。
+    // photo_face_scans は「調べ終わった写真」の記録（顔が0件の写真を何度も調べ直さないため）
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS photo_faces (
+        id TEXT PRIMARY KEY,
+        photo_id TEXT NOT NULL,
+        model_version TEXT NOT NULL,
+        box_x REAL NOT NULL,
+        box_y REAL NOT NULL,
+        box_w REAL NOT NULL,
+        box_h REAL NOT NULL,
+        quality REAL,
+        face_width REAL NOT NULL,
+        data BLOB NOT NULL,
+        created_at INTEGER DEFAULT (strftime('%s','now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_photo_faces_photo ON photo_faces (photo_id);
+      CREATE TABLE IF NOT EXISTS photo_face_scans (
+        photo_id TEXT PRIMARY KEY,
+        model_version TEXT NOT NULL,
+        face_count INTEGER NOT NULL
+      );
+      PRAGMA user_version = 4;
+    `);
+  }
 }
 
 // 起動直後は複数の画面と自動削除が同時に getDB() を呼ぶ。以前は開いている途中で
@@ -387,6 +414,8 @@ export async function permanentlyDeletePhotos(ids) {
       }
       await db.runAsync(`DELETE FROM photos WHERE id = ?`, [id]);
       await db.runAsync(`DELETE FROM photo_features WHERE photo_id = ?`, [id]);
+      await db.runAsync(`DELETE FROM photo_faces WHERE photo_id = ?`, [id]);
+      await db.runAsync(`DELETE FROM photo_face_scans WHERE photo_id = ?`, [id]);
     }
   }
 }
@@ -480,6 +509,90 @@ export async function getAlbumFeaturePrintsPage(albumId, revision, limit, offset
   );
 }
 
+// ─── Faces（人物ごとの検出） ───────────────────────────────────────────────────
+// 顔のデータは、バックアップZIPや書き出しには入れない
+
+// 顔を調べる画像（動画はサムネイル）
+function faceImageUri(row) {
+  return resolveUri(row.media_type === 'video' ? row.thumbnail : row.uri);
+}
+
+// アルバム内（ゴミ箱を除く）で、今のモデルでまだ顔を調べていない写真・動画。サムネイルの無い動画は除く
+export async function getPhotosMissingFaceScan(albumId, modelVersion) {
+  const db = await getDB();
+  const rows = await db.getAllAsync(
+    `SELECT p.id, p.uri, p.thumbnail, p.media_type
+       FROM photos p
+       LEFT JOIN photo_face_scans s ON s.photo_id = p.id AND s.model_version = ?
+      WHERE p.album_id = ? AND p.deleted_at IS NULL AND s.photo_id IS NULL
+      ORDER BY COALESCE(p.taken_at, p.added_at) ASC, p.id ASC`,
+    [modelVersion, albumId]
+  );
+  return rows
+    .filter(r => r.media_type !== 'video' || r.thumbnail)
+    .map(r => ({ id: r.id, imageUri: faceImageUri(r) }));
+}
+
+// 1枚分の顔を保存する。「調べ終わった」の記録は最後に書くので、途中で止まったら次に調べ直す。
+// 調べている間に写真が完全に削除されていたら、何も残さない
+export async function savePhotoFaces(photoId, modelVersion, faces) {
+  const db = await getDB();
+  await db.runAsync(`DELETE FROM photo_face_scans WHERE photo_id = ?`, [photoId]);
+  await db.runAsync(`DELETE FROM photo_faces WHERE photo_id = ?`, [photoId]);
+  const now = Math.floor(Date.now() / 1000);
+  for (let i = 0; i < faces.length; i++) {
+    const f = faces[i];
+    const data = new Uint8Array(f.embedding.buffer, f.embedding.byteOffset, f.embedding.byteLength);
+    await db.runAsync(
+      `INSERT INTO photo_faces
+         (id, photo_id, model_version, box_x, box_y, box_w, box_h, quality, face_width, data, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM photos WHERE id = ?)`,
+      [`${photoId}_f${i}`, photoId, modelVersion, ...f.box, f.quality ?? null, f.faceWidth, data, now, photoId]
+    );
+  }
+  await db.runAsync(
+    `INSERT INTO photo_face_scans (photo_id, model_version, face_count)
+     SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM photos WHERE id = ?)`,
+    [photoId, modelVersion, faces.length, photoId]
+  );
+}
+
+// アルバム内の顔（撮影日時の順）と、写真の枚数の内訳
+export async function getAlbumFaces(albumId, modelVersion) {
+  const db = await getDB();
+  const rows = await db.getAllAsync(
+    `SELECT f.*, p.uri, p.thumbnail, p.media_type
+       FROM photos p
+       JOIN photo_face_scans s ON s.photo_id = p.id AND s.model_version = ?
+       JOIN photo_faces f ON f.photo_id = p.id AND f.model_version = s.model_version
+      WHERE p.album_id = ? AND p.deleted_at IS NULL
+      ORDER BY COALESCE(p.taken_at, p.added_at) ASC, p.id ASC, f.box_x ASC, f.id ASC`,
+    [modelVersion, albumId]
+  );
+  const counts = await db.getFirstAsync(
+    `SELECT COALESCE(SUM(s.photo_id IS NULL), 0) AS unscanned,
+            COALESCE(SUM(s.face_count = 0), 0) AS withoutFaces
+       FROM photos p
+       LEFT JOIN photo_face_scans s ON s.photo_id = p.id AND s.model_version = ?
+      WHERE p.album_id = ? AND p.deleted_at IS NULL`,
+    [modelVersion, albumId]
+  );
+  return {
+    faces: rows.map(r => ({
+      id: r.id,
+      photoId: r.photo_id,
+      imageUri: faceImageUri(r),
+      box: [r.box_x, r.box_y, r.box_w, r.box_h],
+      quality: r.quality,
+      faceWidth: r.face_width,
+      // 読み出したデータの置き場所は4バイト境界とは限らないので、写してから数字に戻す
+      embedding: new Float32Array(r.data.slice().buffer),
+    })),
+    counts: { unscanned: counts.unscanned, withoutFaces: counts.withoutFaces },
+  };
+}
+
 export async function toggleFavorite(id) {
   const db = await getDB();
   await db.runAsync(
@@ -530,7 +643,10 @@ export async function copyPhotos(ids, targetAlbumId) {
 
 export async function wipeAllData() {
   const db = await getDB();
-  await db.execAsync(`DELETE FROM photos; DELETE FROM albums; DELETE FROM photo_features;`);
+  await db.execAsync(`
+    DELETE FROM photos; DELETE FROM albums; DELETE FROM photo_features;
+    DELETE FROM photo_faces; DELETE FROM photo_face_scans;
+  `);
   const dir = photosDir();
   try { await FileSystem.deleteAsync(dir, { idempotent: true }); } catch (_) {}
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true });

@@ -39,3 +39,6 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# 人物の検出の仕様と材料（必要なものは modules/face-print にコピー済み）
+/face-kit/

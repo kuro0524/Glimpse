@@ -38,6 +38,7 @@ import {
 } from '../utils/similarPhotos';
 import * as FeaturePrint from '../../modules/feature-print';
 import DevSlider from '../components/DevSlider';
+import PeopleDevModal from '../components/PeopleDevModal';
 
 const CELL_GAP = 2;
 const SECTION_HEADER_HEIGHT = 36; // styles.sectionHeader の height と必ず揃える
@@ -211,6 +212,7 @@ export default function AlbumDetailView({ navigation, route }) {
   // しきい値は 0.45 で確定。開発用スライダーで変えても保存はしないので、画面やアプリを開き直すと 0.45 に戻る
   const [similarThreshold, setSimilarThreshold] = useState(DEFAULT_THRESHOLD);
   const [similarTick, setSimilarTick] = useState(0);
+  const [peopleDevVisible, setPeopleDevVisible] = useState(false); // 開発用だけ
   const similarRunRef = useRef(0);
   const similarRunningRef = useRef(false);
   const similarPendingRef = useRef(false);
@@ -722,8 +724,8 @@ export default function AlbumDetailView({ navigation, route }) {
         {
           options: [
             'キャンセル', '写真・動画を追加', 'サブアルバムを作成', '並び順を変更', '写真アプリに書き出し', 'ZIPでエクスポート',
-            // 開発用（Metro につないでいる時だけ）：似た写真の検出の試作。結果は Metro のログに出る
-            ...(__DEV__ ? ['[開発] 似た写真をログに出す'] : []),
+            // 開発用（Metro につないでいる時だけ）：検出の試作
+            ...(__DEV__ ? ['[開発] 似た写真をログに出す', '[開発] 人物を試す'] : []),
           ],
           cancelButtonIndex: 0,
         },
@@ -739,6 +741,7 @@ export default function AlbumDetailView({ navigation, route }) {
               .then(() => showToast('似た写真の計算が終わりました'))
               .catch(e => console.warn('[Similar]', e?.message ?? String(e)));
           }
+          if (__DEV__ && i === 7) setPeopleDevVisible(true);
         }
       );
     } else {
@@ -1215,6 +1218,10 @@ export default function AlbumDetailView({ navigation, route }) {
           onSave={() => { const p = preview.photo; closePreview(); saveOneToPhotos(p); }}
           onDelete={() => { const p = preview.photo; closePreview(); deleteOne(p); }}
         />
+      )}
+
+      {__DEV__ && peopleDevVisible && (
+        <PeopleDevModal albumId={albumId} onClose={() => setPeopleDevVisible(false)} />
       )}
 
       <ProgressModal

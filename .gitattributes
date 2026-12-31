@@ -1,2 +1,5 @@
 # パッチは改行が LF でないと、EAS のビルド（Mac）で当たらない
 patches/*.patch text eol=lf
+
+# モデルや自己診断の画像は、改行の変換などで1バイトも変えない
+modules/face-print/ios/FacePrintResources/** -text
