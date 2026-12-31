@@ -16,6 +16,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { VideoView, useVideoPlayer } from 'expo-video';
+import ModalPrivacyCover, { useModalPrivacy } from './ModalPrivacyCover';
 
 const ACTIONS_HEIGHT = 112; // ボタン2つ＋余白
 
@@ -52,6 +53,7 @@ function PreviewVideo({ uri, width, height }) {
 export default function MediaPreviewModal({ photo, showActions, onClose, onSave, onDelete }) {
   const { width: winW, height: winH } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const { hidden, covered } = useModalPrivacy(true, onClose);
   const isVideo = photo.media_type === 'video';
 
   // 縦横比。保存されていない写真は画像のヘッダーから読む（画像全体は読み込まない）
@@ -91,7 +93,7 @@ export default function MediaPreviewModal({ photo, showActions, onClose, onSave,
   }, [scale, opacity]);
 
   return (
-    <Modal visible transparent animationType="none" onRequestClose={onClose} statusBarTranslucent>
+    <Modal visible={!hidden} transparent animationType="none" onRequestClose={onClose} statusBarTranslucent>
       {/* 写真の外（暗い背景）をタップすると閉じる */}
       <Pressable style={styles.backdrop} onPress={onClose}>
         <Animated.View style={[StyleSheet.absoluteFill, styles.dim, { opacity }]} />
@@ -128,6 +130,7 @@ export default function MediaPreviewModal({ photo, showActions, onClose, onSave,
           )}
         </Animated.View>
       </Pressable>
+      <ModalPrivacyCover covered={covered} />
     </Modal>
   );
 }

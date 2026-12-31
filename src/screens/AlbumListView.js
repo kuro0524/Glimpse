@@ -5,7 +5,6 @@ import {
   FlatList,
   TouchableOpacity,
   Image,
-  Alert,
   useWindowDimensions,
   StyleSheet,
 } from 'react-native';
@@ -14,6 +13,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import DraggableFlatList, { ScaleDecorator } from 'react-native-draggable-flatlist';
 import * as DocumentPicker from 'expo-document-picker';
 import * as db from '../utils/db';
+import { showAlert } from '../utils/appLock';
 import * as albumExport from '../utils/albumExport';
 import { promptExportToPhotos } from '../utils/photosExport';
 import PromptModal from '../components/PromptModal';
@@ -169,7 +169,7 @@ export default function AlbumListView({ navigation }) {
     const fileName = asset.name ?? 'ファイル';
     const fileUri = asset.uri;
 
-    Alert.alert(
+    showAlert(
       'アルバムをインポート',
       `「${fileName}」をインポートしますか？`,
       [
@@ -187,7 +187,7 @@ export default function AlbumListView({ navigation }) {
         (current, total) => setImportProgress({ visible: true, current, total })
       );
       setImportProgress({ visible: false, current: 0, total: 0 });
-      Alert.alert(
+      showAlert(
         'インポート完了',
         `「${result.albumName}」を${result.photoCount}件の写真・動画でインポートしました。`
       );
@@ -196,9 +196,9 @@ export default function AlbumListView({ navigation }) {
     } catch (e) {
       setImportProgress({ visible: false, current: 0, total: 0 });
       if (e.message === 'CORRUPT_FILE') {
-        Alert.alert('ファイルが無効です', '有効なGlimpse ZIPファイルを選択してください。');
+        showAlert('ファイルが無効です', '有効なGlimpse ZIPファイルを選択してください。');
       } else {
-        Alert.alert('エラー', `インポートに失敗しました。\n${e?.message ?? String(e)}`);
+        showAlert('エラー', `インポートに失敗しました。\n${e?.message ?? String(e)}`);
       }
     }
   }
@@ -237,7 +237,7 @@ export default function AlbumListView({ navigation }) {
           await db.renameAlbum(album.id, name);
           loadAlbums();
         } catch (e) {
-          Alert.alert('変更できません', '「未分類」の名前は変更できません。');
+          showAlert('変更できません', '「未分類」の名前は変更できません。');
         }
       },
     });
@@ -257,7 +257,7 @@ export default function AlbumListView({ navigation }) {
   }
 
   async function handleDelete(album) {
-    Alert.alert('アルバムを削除', `「${album.name}」とすべての写真・動画を削除しますか？`, [
+    showAlert('アルバムを削除', `「${album.name}」とすべての写真・動画を削除しますか？`, [
       {
         text: '削除',
         style: 'destructive',
@@ -266,7 +266,7 @@ export default function AlbumListView({ navigation }) {
             await db.deleteAlbum(album.id);
             loadAlbums();
           } catch (e) {
-            Alert.alert('削除できません', '「未分類」は削除できません。');
+            showAlert('削除できません', '「未分類」は削除できません。');
           }
         },
       },

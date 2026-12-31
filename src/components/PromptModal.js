@@ -9,9 +9,11 @@ import {
   Platform,
   StyleSheet,
 } from 'react-native';
+import ModalPrivacyCover, { useModalPrivacy } from './ModalPrivacyCover';
 
 export default function PromptModal({ visible, title, defaultValue = '', onConfirm, onCancel }) {
   const [text, setText] = useState(defaultValue);
+  const { hidden, covered } = useModalPrivacy(visible, onCancel);
 
   useEffect(() => {
     if (visible) setText(defaultValue);
@@ -23,7 +25,7 @@ export default function PromptModal({ visible, title, defaultValue = '', onConfi
   };
 
   return (
-    <Modal visible={visible} transparent animationType="fade">
+    <Modal visible={visible && !hidden} transparent animationType={covered ? 'none' : 'fade'}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={styles.overlay}
@@ -51,6 +53,7 @@ export default function PromptModal({ visible, title, defaultValue = '', onConfi
           </View>
         </View>
       </KeyboardAvoidingView>
+      <ModalPrivacyCover covered={covered} />
     </Modal>
   );
 }

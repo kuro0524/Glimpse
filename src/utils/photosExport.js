@@ -1,8 +1,8 @@
 // アルバムの写真・動画を、iOSの写真アプリに書き出す。
 // サブアルバムの中身も含めて、まとめて書き出す（ゴミ箱の項目は除く）。
-import { Alert } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
 import * as db from './db';
+import { showAlert } from './appLock';
 
 async function collectItems(albumId, visited = new Set(), depth = 0) {
   if (depth > 50 || visited.has(albumId)) return [];
@@ -70,7 +70,7 @@ async function ensurePermission(mode) {
 export function promptExportToPhotos(album, setProgress) {
   const run = async (mode) => {
     if (!(await ensurePermission(mode))) {
-      Alert.alert(
+      showAlert(
         'アクセス許可が必要',
         mode === 'album'
           ? 'アルバムを作るには、設定アプリでGlimpseの写真へのアクセスを「フルアクセス」にしてください。'
@@ -84,19 +84,19 @@ export function promptExportToPhotos(album, setProgress) {
         (current, total) => setProgress({ visible: true, current, total }));
       setProgress({ visible: false, current: 0, total: 0 });
       if (result.count === 0) {
-        Alert.alert('書き出す項目がありません', `「${album.name}」には写真・動画がありません。`);
+        showAlert('書き出す項目がありません', `「${album.name}」には写真・動画がありません。`);
       } else if (mode === 'album') {
-        Alert.alert('書き出し完了', `写真アプリにアルバム「${result.photosAlbumName}」を作り、${result.count}件を保存しました。`);
+        showAlert('書き出し完了', `写真アプリにアルバム「${result.photosAlbumName}」を作り、${result.count}件を保存しました。`);
       } else {
-        Alert.alert('書き出し完了', `${result.count}件をカメラロールに保存しました。`);
+        showAlert('書き出し完了', `${result.count}件をカメラロールに保存しました。`);
       }
     } catch (e) {
       setProgress({ visible: false, current: 0, total: 0 });
-      Alert.alert('エラー', `書き出しに失敗しました。\n${e?.message ?? String(e)}`);
+      showAlert('エラー', `書き出しに失敗しました。\n${e?.message ?? String(e)}`);
     }
   };
 
-  Alert.alert(`「${album.name}」を書き出し`, '写真アプリへの保存方法を選んでください。', [
+  showAlert(`「${album.name}」を書き出し`, '写真アプリへの保存方法を選んでください。', [
     { text: 'カメラロールに保存', onPress: () => run('cameraRoll') },
     { text: 'アルバムを作って保存', onPress: () => run('album') },
     { text: 'キャンセル', style: 'cancel' },

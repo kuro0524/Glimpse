@@ -2,6 +2,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { zip, unzip } from 'react-native-zip-archive';
 import * as db from './db';
+import { waitUntilUnlocked } from './appLock';
 
 const EXPORT_VERSION = 2;
 const MAX_DEPTH = 50;
@@ -149,6 +150,8 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
     // UIActivityViewController を present しようとすると黙って無視される。
     // 500ms 待ってから shareAsync を呼ぶことで確実に共有シートを表示させる。
     await new Promise(r => setTimeout(r, 500));
+    // 共有シートはロック画面より手前に出るので、ロック中なら解除されるまで待つ
+    if (!(await waitUntilUnlocked())) return;
     console.log('[Export] calling shareAsync:', outputZip);
     await Sharing.shareAsync(outputZip, {
       mimeType: 'application/zip',

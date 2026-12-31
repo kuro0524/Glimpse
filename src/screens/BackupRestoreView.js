@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -18,6 +18,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as auth from '../utils/auth';
 import * as db from '../utils/db';
+import { getAppLock, showAlert, waitUntilUnlocked } from '../utils/appLock';
 
 const ITERATIONS = 10000;
 const BACKUP_VERSION = 1;
@@ -146,10 +147,26 @@ export default function BackupRestoreView({ navigation, route, mode: modeProp, o
   const [restoreFileName, setRestoreFileName] = useState('');
   const [recoveryInput, setRecoveryInput] = useState('');
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  // ロック画面の中から開いた復元画面では、ロック中でもこの画面の通知を出す。
+  // アプリを離れて画面が閉じた後は、ほかの通知と同じく解除されるまで待つ
+  function notify(...args) {
+    if (onRestoreComplete && mountedRef.current && getAppLock().phase === 'active') {
+      Alert.alert(...args);
+    } else {
+      showAlert(...args);
+    }
+  }
+
   async function handleBackup() {
     const recoveryKey = await auth.getRecoveryKey();
     if (!recoveryKey) {
-      Alert.alert(
+      notify(
         'リカバリーキー未設定',
         '設定画面でリカバリーキーを確認してから、バックアップを作成してください。'
       );
@@ -165,15 +182,17 @@ export default function BackupRestoreView({ navigation, route, mode: modeProp, o
       await FileSystem.writeAsStringAsync(backupUri, encrypted, {
         encoding: 'utf8',
       });
+      // 共有シートはロック画面より手前に出るので、ロック中なら解除されるまで待つ
+      if (!(await waitUntilUnlocked())) return;
       await Sharing.shareAsync(backupUri, {
         mimeType: 'application/octet-stream',
         dialogTitle: 'バックアップを保存',
       });
     } catch (e) {
       if (e.message === 'RECOVERY_KEY_MISSING') {
-        Alert.alert('エラー', 'リカバリーキーが見つかりません。');
+        notify('エラー', 'リカバリーキーが見つかりません。');
       } else {
-        Alert.alert('エラー', `バックアップに失敗しました。\n${e?.message ?? String(e)}`);
+        notify('エラー', `バックアップに失敗しました。\n${e?.message ?? String(e)}`);
       }
     } finally {
       setIsBackingUp(false);
@@ -193,11 +212,11 @@ export default function BackupRestoreView({ navigation, route, mode: modeProp, o
 
   async function handleRestore() {
     if (!restoreFileUri) {
-      Alert.alert('ファイルを選択してください');
+      notify('ファイルを選択してください');
       return;
     }
     if (!recoveryInput.trim()) {
-      Alert.alert('リカバリーキーを入力してください');
+      notify('リカバリーキーを入力してください');
       return;
     }
 
@@ -211,7 +230,7 @@ export default function BackupRestoreView({ navigation, route, mode: modeProp, o
       try {
         plaintext = await decryptText(raw, normalizeKey(recoveryInput.trim()));
       } catch (_) {
-        Alert.alert('復号に失敗しました', 'リカバリーキーが正しくありません。再入力してください。');
+        notify('復号に失敗しました', 'リカバリーキーが正しくありません。再入力してください。');
         return;
       }
 
@@ -219,7 +238,7 @@ export default function BackupRestoreView({ navigation, route, mode: modeProp, o
       try {
         payload = JSON.parse(plaintext);
       } catch (_) {
-        Alert.alert('ファイルが破損しています', '有効なバックアップファイルを選択してください。');
+        notify('ファイルが破損しています', '有効なバックアップファイルを選択してください。');
         return;
       }
 
@@ -231,12 +250,12 @@ export default function BackupRestoreView({ navigation, route, mode: modeProp, o
       if (onRestoreComplete) {
         onRestoreComplete();
       } else {
-        Alert.alert('復元完了', 'バックアップから正常に復元されました。', [
+        notify('復元完了', 'バックアップから正常に復元されました。', [
           { text: 'OK', onPress: () => navigation?.goBack() },
         ]);
       }
     } catch (e) {
-      Alert.alert('エラー', `復元に失敗しました。\n${e?.message ?? String(e)}`);
+      notify('エラー', `復元に失敗しました。\n${e?.message ?? String(e)}`);
     } finally {
       setIsRestoring(false);
     }
