@@ -9,17 +9,22 @@
       "distribution": "internal",
       "env": {
         "APP_VARIANT": "development"
+      },
+      "ios": {
+        "image": "sdk-58"
       }
     },
     "preview": {
       "distribution": "internal",
       "ios": {
+        "image": "sdk-58",
         "simulator": false
       }
     },
     "production": {
       "autoIncrement": true,
       "ios": {
+        "image": "sdk-58",
         "buildConfiguration": "Release"
       }
     }
