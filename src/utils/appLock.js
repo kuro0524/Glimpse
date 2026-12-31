@@ -14,6 +14,8 @@ let state = {
   lockScreenVisible: true,
   // background から戻ってロックした回数
   lockCount: 0,
+  // active になった回数
+  activeCount: 0,
 };
 
 // 一度でも background に入ったら、次に active になるまで true のまま。
@@ -33,6 +35,7 @@ function setState(patch) {
 export function handleAppStateChange(next) {
   receivedEvent = true;
   if (next === 'active') {
+    const activeCount = state.activeCount + 1;
     if (wasInBackground) {
       wasInBackground = false;
       setState({
@@ -40,9 +43,10 @@ export function handleAppStateChange(next) {
         locked: true,
         lockScreenVisible: true,
         lockCount: state.lockCount + 1,
+        activeCount,
       });
     } else {
-      setState({ phase: next });
+      setState({ phase: next, activeCount });
     }
   } else if (next === 'background') {
     wasInBackground = true;
@@ -122,6 +126,14 @@ export function waitUntilUnlocked() {
     waiting.push(resolve);
     scheduleFlush();
   });
+}
+
+// iOS の許可確認などのあと、続けて選択画面や確認を出してよいかを返す。
+// 確認の間にアプリを離れてロックされた時は false（ロック画面の手前や、解除後のホームに急に出さない）。
+// 使い方: const canContinue = trackLock(); （許可の確認） if (!(await canContinue())) return;
+export function trackLock() {
+  const { lockCount } = state;
+  return async () => (await waitUntilUnlocked()) && state.lockCount === lockCount;
 }
 
 // Alert.alert の代わりに使う。ロック中やアプリを離れている間は、解除されるまで出さない

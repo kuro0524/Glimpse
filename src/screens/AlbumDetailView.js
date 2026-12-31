@@ -20,7 +20,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as MediaLibrary from 'expo-media-library/legacy';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import * as db from '../utils/db';
-import { showAlert } from '../utils/appLock';
+import { showAlert, trackLock } from '../utils/appLock';
 import * as albumExport from '../utils/albumExport';
 import PromptModal from '../components/PromptModal';
 import AlbumPickerModal from '../components/AlbumPickerModal';
@@ -754,12 +754,14 @@ export default function AlbumDetailView({ navigation, route }) {
   }
 
   async function handleImport() {
+    const canContinue = trackLock();
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted' && status !== 'limited') {
       showAlert('アクセス許可が必要', '設定アプリでフォトライブラリへのアクセスを許可してください。');
       return;
     }
 
+    if (!(await canContinue())) return;
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images', 'videos'],
       allowsMultipleSelection: true,
@@ -829,6 +831,7 @@ export default function AlbumDetailView({ navigation, route }) {
   }
 
   async function deleteOriginals(assetIds) {
+    const canContinue = trackLock();
     const perm = await MediaLibrary.requestPermissionsAsync();
     if (perm.status !== 'granted' || perm.accessPrivileges !== 'all') {
       showAlert(
@@ -837,6 +840,7 @@ export default function AlbumDetailView({ navigation, route }) {
       );
       return;
     }
+    if (!(await canContinue())) return;
     try {
       // iOSの確認ダイアログが表示される。キャンセルされた場合は false か例外になる
       const deleted = await MediaLibrary.deleteAssetsAsync(assetIds);

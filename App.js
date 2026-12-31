@@ -16,12 +16,13 @@ import BackupRestoreView from './src/screens/BackupRestoreView';
 import TrashView from './src/screens/TrashView';
 import * as db from './src/utils/db';
 import { isProgressRunning, unlock, useAppLock } from './src/utils/appLock';
+import * as PrivacyGuard from './modules/privacy-guard';
 
 const Stack = createNativeStackNavigator();
 
 export default function App() {
   const navigationRef = useNavigationContainerRef();
-  const { phase, locked, lockScreenVisible, lockCount } = useAppLock();
+  const { phase, locked, lockScreenVisible, lockCount, activeCount } = useAppLock();
   // 'lock' | 'restore'
   const [lockOverlayContent, setLockOverlayContent] = useState('lock');
 
@@ -43,6 +44,16 @@ export default function App() {
   useLayoutEffect(() => {
     if (lockCount > 0) setLockOverlayContent('lock');
   }, [lockCount]);
+
+  // background から戻った時、ネイティブの目隠し（modules/privacy-guard）は、ロック画面が出るまで外れない。
+  // ロック画面が画面に反映されてから伝えるため、2フレーム待つ
+  useEffect(() => {
+    if (phase !== 'active') return;
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => PrivacyGuard.release());
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [phase, activeCount]);
 
   function handleAuthenticated({ canResume = false } = {}) {
     if (!unlock()) return;
