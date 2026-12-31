@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import * as auth from '../utils/auth';
 import * as db from '../utils/db';
+import { discardWaiting } from '../utils/appLock';
 
 const P = {
   LOADING: 'loading',
@@ -93,6 +94,7 @@ export default function LockView({ navigation, route, onAuthenticated, onNavigat
   const doWipeAll = useCallback(async () => {
     await auth.wipeAllData();
     await db.wipeAllData();
+    discardWaiting();
     setInput('');
     setRecoveryInput('');
     setPhase(P.WELCOME);
@@ -137,7 +139,8 @@ export default function LockView({ navigation, route, onAuthenticated, onNavigat
         const passcode = await auth.getPasscode();
         if (code === passcode) {
           await auth.resetFailCount();
-          if (onAuthenticated) onAuthenticated();
+          // 同じ利用者が戻ってきた場合。処理中なら元の画面に戻してよい
+          if (onAuthenticated) onAuthenticated({ canResume: true });
           else navigation?.replace('AlbumList');
         } else {
           const count = await auth.incrementFailCount();
@@ -180,7 +183,7 @@ export default function LockView({ navigation, route, onAuthenticated, onNavigat
             navigation?.goBack();
           } else {
             // Called after recovery key reset — need to authenticate into the app.
-            if (onAuthenticated) onAuthenticated();
+            if (onAuthenticated) onAuthenticated({ canResume: true });
             else navigation?.replace('AlbumList');
           }
         } else {

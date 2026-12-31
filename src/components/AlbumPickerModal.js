@@ -8,9 +8,11 @@ import {
   StyleSheet,
 } from 'react-native';
 import { getAllAlbums } from '../utils/db';
+import ModalPrivacyCover, { useModalPrivacy } from './ModalPrivacyCover';
 
 export default function AlbumPickerModal({ visible, excludeId, onPick, onCancel }) {
   const [albums, setAlbums] = useState([]);
+  const { hidden, covered } = useModalPrivacy(visible, onCancel);
 
   useEffect(() => {
     if (visible) {
@@ -19,7 +21,7 @@ export default function AlbumPickerModal({ visible, excludeId, onPick, onCancel 
   }, [visible, excludeId]);
 
   return (
-    <Modal visible={visible} transparent animationType="slide">
+    <Modal visible={visible && !hidden} transparent animationType={covered ? 'none' : 'slide'}>
       <View style={styles.overlay}>
         <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onCancel} />
         <View style={styles.sheet}>
@@ -42,6 +44,7 @@ export default function AlbumPickerModal({ visible, excludeId, onPick, onCancel 
           />
         </View>
       </View>
+      <ModalPrivacyCover covered={covered} />
     </Modal>
   );
 }

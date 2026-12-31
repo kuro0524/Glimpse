@@ -7,7 +7,6 @@ import {
   TouchableOpacity,
   StyleSheet,
   useWindowDimensions,
-  Alert,
   StatusBar,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -20,6 +19,7 @@ import Animated, {
 import { VideoView, useVideoPlayer } from 'expo-video';
 import * as Sharing from 'expo-sharing';
 import * as db from '../utils/db';
+import { showAlert } from '../utils/appLock';
 
 function PhotoPage({ photo, onTap, pageW, pageH }) {
   const [broken, setBroken] = useState(false);
@@ -169,7 +169,7 @@ export default function PhotoViewerView({ navigation, route }) {
     // 削除するのは、ボタンを押した時に表示していたもの（idで覚えておく）
     const photo = photosRef.current[currentIndexRef.current];
     if (!photo) return;
-    Alert.alert('削除', 'この写真・動画を削除しますか？', [
+    showAlert('削除', 'この写真・動画を削除しますか？', [
       {
         text: '削除',
         style: 'destructive',
@@ -202,7 +202,7 @@ export default function PhotoViewerView({ navigation, route }) {
               flatListRef.current.scrollToIndex({ index: newIndex, animated: false });
             });
           } catch (e) {
-            Alert.alert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
+            showAlert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
           } finally {
             isDeletingRef.current = false;
             setIsDeleting(false);
@@ -218,7 +218,7 @@ export default function PhotoViewerView({ navigation, route }) {
     if (!photo) return;
     const available = await Sharing.isAvailableAsync();
     if (!available) {
-      Alert.alert('このデバイスでは共有できません。');
+      showAlert('このデバイスでは共有できません。');
       return;
     }
     await Sharing.shareAsync(photo.uri);

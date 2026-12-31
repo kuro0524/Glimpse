@@ -5,7 +5,6 @@ import {
   FlatList,
   TouchableOpacity,
   Image,
-  Alert,
   Animated,
   useWindowDimensions,
   StyleSheet,
@@ -21,6 +20,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as MediaLibrary from 'expo-media-library';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import * as db from '../utils/db';
+import { showAlert } from '../utils/appLock';
 import * as albumExport from '../utils/albumExport';
 import PromptModal from '../components/PromptModal';
 import AlbumPickerModal from '../components/AlbumPickerModal';
@@ -707,7 +707,7 @@ export default function AlbumDetailView({ navigation, route }) {
         (i) => { if (i > 0) setSortMode(modes[i]); }
       );
     } else {
-      Alert.alert('並び順', '', [
+      showAlert('並び順', '', [
         { text: '追加日', onPress: () => setSortMode('added_at') },
         { text: '撮影日', onPress: () => setSortMode('taken_at') },
         { text: '手動', onPress: () => setSortMode('manual') },
@@ -742,7 +742,7 @@ export default function AlbumDetailView({ navigation, route }) {
         }
       );
     } else {
-      Alert.alert('', '', [
+      showAlert('', '', [
         { text: '写真・動画を追加', onPress: handleImport },
         { text: 'サブアルバムを作成', onPress: handleNewSubAlbum },
         { text: '並び順を変更', onPress: showSortPicker },
@@ -756,7 +756,7 @@ export default function AlbumDetailView({ navigation, route }) {
   async function handleImport() {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted' && status !== 'limited') {
-      Alert.alert('アクセス許可が必要', '設定アプリでフォトライブラリへのアクセスを許可してください。');
+      showAlert('アクセス許可が必要', '設定アプリでフォトライブラリへのアクセスを許可してください。');
       return;
     }
 
@@ -803,7 +803,7 @@ export default function AlbumDetailView({ navigation, route }) {
       importSucceeded = true;
       await loadData();
     } catch (e) {
-      Alert.alert('エラー', `インポートに失敗しました。\n${e?.message ?? String(e)}`);
+      showAlert('エラー', `インポートに失敗しました。\n${e?.message ?? String(e)}`);
     } finally {
       setImportProgress({ visible: false, current: 0, total: 0 });
     }
@@ -818,7 +818,7 @@ export default function AlbumDetailView({ navigation, route }) {
     const note = notDeletable > 0
       ? `\n\n※ ${notDeletable}件は写真アプリ側の元写真を特定できないため削除されません。`
       : '';
-    Alert.alert(
+    showAlert(
       `${importedCount}項目を取り込みました`,
       `写真アプリにある元の写真を削除しますか？\n削除した写真は「最近削除した項目」に30日間残ります。${note}`,
       [
@@ -831,7 +831,7 @@ export default function AlbumDetailView({ navigation, route }) {
   async function deleteOriginals(assetIds) {
     const perm = await MediaLibrary.requestPermissionsAsync();
     if (perm.status !== 'granted' || perm.accessPrivileges !== 'all') {
-      Alert.alert(
+      showAlert(
         'フルアクセスが必要です',
         '元の写真を削除するには、設定アプリでGlimpseの写真へのアクセスを「フルアクセス」にしてください。'
       );
@@ -859,7 +859,7 @@ export default function AlbumDetailView({ navigation, route }) {
       );
     } catch (e) {
       console.error('[Export] handleExport error:', e);
-      Alert.alert('エラー', `エクスポートに失敗しました。\n${e?.message ?? String(e)}`);
+      showAlert('エラー', `エクスポートに失敗しました。\n${e?.message ?? String(e)}`);
     } finally {
       setExportProgress({ visible: false, current: 0, total: 0 });
       isExportingRef.current = false;
@@ -882,7 +882,7 @@ export default function AlbumDetailView({ navigation, route }) {
   async function saveOneToPhotos(photo) {
     const { status } = await MediaLibrary.requestPermissionsAsync(true);
     if (status !== 'granted') {
-      Alert.alert('アクセス許可が必要', '設定アプリでフォトライブラリへの書き込みを許可してください。');
+      showAlert('アクセス許可が必要', '設定アプリでフォトライブラリへの書き込みを許可してください。');
       return;
     }
     try {
@@ -890,7 +890,7 @@ export default function AlbumDetailView({ navigation, route }) {
       if (row?.uri) await MediaLibrary.createAssetAsync(row.uri);
       showToast('カメラロールに保存しました');
     } catch (e) {
-      Alert.alert('エラー', `保存に失敗しました。\n${e?.message ?? String(e)}`);
+      showAlert('エラー', `保存に失敗しました。\n${e?.message ?? String(e)}`);
     }
   }
 
@@ -928,7 +928,7 @@ export default function AlbumDetailView({ navigation, route }) {
       await loadData();
       showToast('ゴミ箱に移動しました');
     } catch (e) {
-      Alert.alert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
+      showAlert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
     } finally {
       deletingIdsRef.current.delete(photo.id);
     }
@@ -965,7 +965,7 @@ export default function AlbumDetailView({ navigation, route }) {
   }
 
   function confirmDeleteSubAlbum(album) {
-    Alert.alert('アルバムを削除', `「${album.name}」とすべての写真・動画を削除しますか？`, [
+    showAlert('アルバムを削除', `「${album.name}」とすべての写真・動画を削除しますか？`, [
       {
         text: '削除',
         style: 'destructive',
@@ -980,7 +980,7 @@ export default function AlbumDetailView({ navigation, route }) {
 
   async function handleDeleteSelected() {
     if (selectedIds.size === 0) return;
-    Alert.alert('削除', `${selectedIds.size}件の写真・動画を削除しますか？`, [
+    showAlert('削除', `${selectedIds.size}件の写真・動画を削除しますか？`, [
       {
         text: '削除',
         style: 'destructive',
@@ -997,7 +997,7 @@ export default function AlbumDetailView({ navigation, route }) {
               setDeleteProgress({ visible: true, current: i + 1, total });
             }
           } catch (e) {
-            Alert.alert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
+            showAlert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
           } finally {
             setDeleteProgress({ visible: false, current: 0, total: 0 });
           }
@@ -1020,7 +1020,7 @@ export default function AlbumDetailView({ navigation, route }) {
       cancelSelect();
       await loadData();
     } catch (e) {
-      Alert.alert('エラー', `移動に失敗しました。\n${e?.message ?? String(e)}`);
+      showAlert('エラー', `移動に失敗しました。\n${e?.message ?? String(e)}`);
     }
   }
 
@@ -1037,7 +1037,7 @@ export default function AlbumDetailView({ navigation, route }) {
     if (!hasSelection) return;
     const { status } = await MediaLibrary.requestPermissionsAsync();
     if (status !== 'granted') {
-      Alert.alert('アクセス許可が必要', '設定アプリでフォトライブラリへの書き込みを許可してください。');
+      showAlert('アクセス許可が必要', '設定アプリでフォトライブラリへの書き込みを許可してください。');
       return;
     }
     try {
@@ -1048,7 +1048,7 @@ export default function AlbumDetailView({ navigation, route }) {
       cancelSelect();
       showToast('カメラロールに保存しました');
     } catch (e) {
-      Alert.alert('エラー', `保存に失敗しました。\n${e?.message ?? String(e)}`);
+      showAlert('エラー', `保存に失敗しました。\n${e?.message ?? String(e)}`);
     }
   }
 

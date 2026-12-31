@@ -5,7 +5,6 @@ import {
   FlatList,
   TouchableOpacity,
   Image,
-  Alert,
   useWindowDimensions,
   StyleSheet,
   PanResponder,
@@ -14,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as db from '../utils/db';
+import { showAlert } from '../utils/appLock';
 import ProgressModal from '../components/ProgressModal';
 
 const CELL_GAP = 2;
@@ -371,7 +371,7 @@ export default function TrashView({ navigation }) {
         setRestoreProgress({ visible: true, current: i + 1, total });
       }
     } catch (e) {
-      Alert.alert('エラー', `復元に失敗しました。\n${e?.message ?? String(e)}`);
+      showAlert('エラー', `復元に失敗しました。\n${e?.message ?? String(e)}`);
     } finally {
       setRestoreProgress({ visible: false, current: 0, total: 0 });
     }
@@ -385,7 +385,7 @@ export default function TrashView({ navigation }) {
 
   function handleDeleteSelected() {
     if (!hasSelection) return;
-    Alert.alert(
+    showAlert(
       '完全に削除',
       `${selectedIds.size}件の写真・動画を完全に削除しますか？この操作は取り消せません。`,
       [
@@ -404,7 +404,7 @@ export default function TrashView({ navigation }) {
                 setDeleteProgress({ visible: true, current: i + 1, total });
               }
             } catch (e) {
-              Alert.alert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
+              showAlert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
             } finally {
               setDeleteProgress({ visible: false, current: 0, total: 0 });
             }

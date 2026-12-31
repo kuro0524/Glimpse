@@ -1,11 +1,17 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Modal, View, Text, StyleSheet } from 'react-native';
+import { trackProgress } from '../utils/appLock';
+import ModalPrivacyCover, { useModalPrivacy } from './ModalPrivacyCover';
 
 export default function ProgressModal({ visible, title, current, total }) {
   const progress = total > 0 ? Math.min(current / total, 1) : 0;
+  // 処理は続くので、閉じずに隠すだけにする（ロックが解除されたらまた出る）
+  const { hidden, covered } = useModalPrivacy(visible);
+
+  useEffect(() => (visible ? trackProgress() : undefined), [visible]);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" statusBarTranslucent>
+    <Modal visible={visible && !hidden} transparent animationType={covered ? 'none' : 'fade'} statusBarTranslucent>
       <View style={styles.overlay}>
         <View style={styles.box}>
           <Text style={styles.title}>{title}</Text>
@@ -15,6 +21,7 @@ export default function ProgressModal({ visible, title, current, total }) {
           </View>
         </View>
       </View>
+      <ModalPrivacyCover covered={covered} />
     </Modal>
   );
 }

@@ -1,5 +1,5 @@
-import { useRef, useEffect, useState, useCallback } from 'react';
-import { AppState, View, StyleSheet } from 'react-native';
+import { useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react';
+import { View, StyleSheet } from 'react-native';
 import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { StatusBar } from 'expo-status-bar';
@@ -15,14 +15,13 @@ import FakeView from './src/screens/FakeView';
 import BackupRestoreView from './src/screens/BackupRestoreView';
 import TrashView from './src/screens/TrashView';
 import * as db from './src/utils/db';
+import { isProgressRunning, unlock, useAppLock } from './src/utils/appLock';
 
 const Stack = createNativeStackNavigator();
 
 export default function App() {
   const navigationRef = useNavigationContainerRef();
-  const appState = useRef(AppState.currentState);
-  const [showPrivacyOverlay, setShowPrivacyOverlay] = useState(true);
-  const [showLockOverlay, setShowLockOverlay] = useState(true);
+  const { phase, locked, lockScreenVisible, lockCount } = useAppLock();
   // 'lock' | 'restore'
   const [lockOverlayContent, setLockOverlayContent] = useState('lock');
 
@@ -32,29 +31,24 @@ export default function App() {
     db.purgeExpiredTrash().catch(() => {});
   }, []);
 
+  const prevPhase = useRef(phase);
   useEffect(() => {
-    const sub = AppState.addEventListener('change', nextState => {
-      const prev = appState.current;
-      if (nextState !== 'active') {
-        setShowPrivacyOverlay(true);
-      } else if (prev === 'background') {
-        setShowLockOverlay(true);
-        setLockOverlayContent('lock');
-      } else {
-        setShowPrivacyOverlay(false);
-      }
-      if (nextState === 'active' && prev !== 'active') {
-        db.purgeExpiredTrash().catch(() => {});
-      }
-      appState.current = nextState;
-    });
-    return () => sub.remove();
-  }, []);
+    if (phase === 'active' && prevPhase.current !== 'active') {
+      db.purgeExpiredTrash().catch(() => {});
+    }
+    prevPhase.current = phase;
+  }, [phase]);
 
-  function handleAuthenticated() {
-    setShowPrivacyOverlay(false);
-    setShowLockOverlay(false);
+  // 離れて戻った時は、復元画面を開いていてもロック画面に戻す
+  useLayoutEffect(() => {
+    if (lockCount > 0) setLockOverlayContent('lock');
+  }, [lockCount]);
+
+  function handleAuthenticated({ canResume = false } = {}) {
+    if (!unlock()) return;
     setLockOverlayContent('lock');
+    // 取り込みなどの処理中なら元の画面のままにする（ホームに戻すと進み具合の表示が消える）
+    if (canResume && isProgressRunning()) return;
     if (navigationRef.isReady()) {
       navigationRef.reset({ index: 0, routes: [{ name: 'AlbumList' }] });
     }
@@ -97,10 +91,10 @@ export default function App() {
         </NavigationContainer>
 
         {/* Privacy screen */}
-        {showPrivacyOverlay && <View style={styles.overlay} pointerEvents="none" />}
+        {(locked || phase !== 'active') && <View style={styles.overlay} pointerEvents="none" />}
 
         {/* Lock overlay */}
-        {showLockOverlay && (
+        {lockScreenVisible && (
           <View style={styles.overlay}>
             {lockOverlayContent === 'restore' ? (
               <BackupRestoreView
