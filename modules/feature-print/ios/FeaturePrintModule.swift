@@ -30,10 +30,10 @@ public class FeaturePrintModule: Module {
   public func definition() -> ModuleDefinition {
     Name("FeaturePrint")
 
-    // この端末で新しく作る特徴量のリビジョン。保存済みの特徴量とリビジョンが違うものは比べられない
-    // （iOS 17 以降は 2：768次元・正規化済み、iOS 16 以前は 1：2048次元）
+    // この端末で新しく作る特徴量のリビジョン。保存済みの特徴量とリビジョンが違うものは比べられない。
+    // 実際の計算（featurePrint）と必ず同じ値になるよう、どちらも featurePrintRevision を使う
     Function("getCurrentRevision") { () -> Int in
-      return VNGenerateImageFeaturePrintRequest().revision
+      return Self.featurePrintRevision
     }
 
     // 画像のパス（file:// でも絶対パスでもよい）から特徴量を作る。
@@ -125,6 +125,16 @@ public class FeaturePrintModule: Module {
 
   // ── 内部 ────────────────────────────────────────────────────────────────
 
+  // 特徴量のリビジョン（iOS 17 以降は 2：768次元・正規化済み、iOS 16 以前は 1：2048次元）。
+  // 指定しないと、ビルドに使う iOS SDK の最新のものになる。SDK を上げた時に値が変わると、
+  // 全部の写真が計算し直しになり、似た写真のしきい値も合わなくなるので固定する
+  private static let featurePrintRevision: Int = {
+    if #available(iOS 17.0, *) {
+      return VNGenerateImageFeaturePrintRequestRevision2
+    }
+    return VNGenerateImageFeaturePrintRequestRevision1
+  }()
+
   private static func url(from path: String) -> URL {
     if path.hasPrefix("file://"), let u = URL(string: path) { return u }
     return URL(fileURLWithPath: path)
@@ -151,6 +161,7 @@ public class FeaturePrintModule: Module {
   private static func featurePrint(path: String, maxPixelSize: Int) throws -> VNFeaturePrintObservation {
     let image = try downsampledImage(path: path, maxPixelSize: maxPixelSize)
     let request = VNGenerateImageFeaturePrintRequest()
+    request.revision = featurePrintRevision
     #if targetEnvironment(simulator)
     // シミュレーターでは Neural Engine / GPU が使えず失敗するため CPU に限定する
     request.usesCPUOnly = true
