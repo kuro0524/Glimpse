@@ -1313,7 +1313,11 @@ const styles = StyleSheet.create({
   photoRow: { flexDirection: 'row' },
   cellBase: { backgroundColor: '#111111', overflow: 'hidden' }, // 写真全体を表示するので、余白は背景に近い色に
   brokenOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     backgroundColor: '#2C2C2E',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1349,7 +1353,11 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   selectOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     borderWidth: 2,
     borderColor: 'transparent',
     alignItems: 'flex-end',
