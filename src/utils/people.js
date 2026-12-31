@@ -1,4 +1,4 @@
-// 人物ごとの検出（試作）。顔のデータはこのデータベースの中だけに置き、
+// 人物ごとの検出。顔のデータはこのデータベースの中だけに置き、
 // バックアップZIPや書き出しには入れない。写真は端末の外に出さない（通信しない）。
 import * as db from './db';
 import * as FacePrint from '../../modules/face-print';
@@ -8,7 +8,7 @@ export const PEOPLE_THRESHOLD = 0.45;
 export const PEOPLE_THRESHOLD_MIN = 0.25;
 export const PEOPLE_THRESHOLD_MAX = 0.7;
 
-// 写りの良さがこれより低い顔は、最初のグループ作りから外す（仮の値。実機で見て決める）
+// 写りの良さがこれより低い顔は、最初のグループ作りから外す
 export const LOW_QUALITY = 0.2;
 
 // これより似ていない組は、合わせる候補にしない（スライダーの下限より低くしておく）
@@ -21,8 +21,10 @@ const nextTick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 // アルバム内でまだ調べていない写真（動画はサムネイル）だけ、1枚ずつ顔を調べて保存する。
 // 途中で止めても、調べ終わった分は残る
-export async function scanAlbumFaces(albumId, { onProgress, isCancelled = () => false } = {}) {
-  const targets = await db.getPhotosMissingFaceScan(albumId, FacePrint.MODEL_VERSION);
+export async function scanAlbumFaces(albumId, { onProgress, onFailed, skip, isCancelled = () => false } = {}) {
+  const epoch = db.getFaceDataEpoch();
+  const targets = (await db.getPhotosMissingFaceScan(albumId, FacePrint.MODEL_VERSION))
+    .filter(t => !skip?.has(t.id));
   let failed = 0;
   let done = 0;
   let totalMs = 0;
@@ -32,11 +34,13 @@ export async function scanAlbumFaces(albumId, { onProgress, isCancelled = () => 
     const t = targets[i];
     try {
       const r = await FacePrint.detectFaces(t.imageUri);
-      await db.savePhotoFaces(t.id, FacePrint.MODEL_VERSION, r.faces);
+      if (epoch !== db.getFaceDataEpoch()) break; // 調べている間に、顔のデータがすべて削除された
+      await db.savePhotoFaces(t.id, FacePrint.MODEL_VERSION, r.faces, epoch);
       done++;
       totalMs += r.ms;
     } catch (e) {
       failed++;
+      onFailed?.(t.id);
       console.warn('[People]', '顔を調べられませんでした', t.id, e?.message ?? String(e));
     }
     if (isCancelled()) break;
@@ -152,4 +156,107 @@ export function groupFaces(prepared, threshold) {
   const grouped = new Set(groups.flat());
   const rest = faces.map((_, i) => i).filter(i => !grouped.has(i));
   return { groups, rest };
+}
+
+// ── 保存した人物に、新しい顔だけを加える ────────────────────────────────────
+
+// 人物ごとの、顔の平均（長さ1）。写りの良い顔だけで作り、1つもなければ全部で作る
+function personMean(faces) {
+  const good = faces.filter(f => !isLowQuality(f));
+  const mean = new Float32Array(faces[0].embedding.length);
+  for (const f of good.length > 0 ? good : faces) {
+    for (let k = 0; k < mean.length; k++) mean[k] += f.embedding[k];
+  }
+  let length = 0;
+  for (let k = 0; k < mean.length; k++) length += mean[k] * mean[k];
+  length = Math.sqrt(length) || 1;
+  for (let k = 0; k < mean.length; k++) mean[k] /= length;
+  return mean;
+}
+
+let personSeq = 0;
+function newPersonId() {
+  personSeq += 1;
+  const order = String(personSeq).padStart(6, '0');
+  return `per_${Date.now()}_${order}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+// どの人物にも入っていない顔の行き先を決める（すでに人物に入っている顔は動かさない）。
+// 1. 一番近い人物に加える。外した人物と、同じ写真の別の顔が入っている人物は除く
+// 2. 残った顔どうしで似ているものが2つ以上あれば、新しい人物にする
+// faces: db.getFacesForGrouping の結果。戻り値は db.addFacesToPeople に渡す形。途中で止めた時は null
+export async function planPeople(faces, isCancelled = () => false) {
+  const people = new Map(); // id → { mean, photos, isNew, faceIds（新しく加える顔） }
+  const membersOf = new Map();
+  for (const f of faces) {
+    if (!f.personId) continue;
+    if (!membersOf.has(f.personId)) membersOf.set(f.personId, []);
+    membersOf.get(f.personId).push(f);
+  }
+  for (const [id, members] of membersOf) {
+    people.set(id, {
+      mean: personMean(members), photos: new Set(members.map(f => f.photoId)), isNew: false, faceIds: [],
+    });
+  }
+
+  const waiting = faces.filter(f => !f.personId && !f.inTrash && !f.neverGroup);
+  for (let start = 0; start < waiting.length; start += MAX_FACES) {
+    const chunk = waiting.slice(start, start + MAX_FACES);
+
+    const joins = [];
+    let last = Date.now();
+    for (const face of chunk) {
+      for (const [id, person] of people) {
+        if (face.excludedFrom.has(id)) continue;
+        let s = 0;
+        for (let k = 0; k < person.mean.length; k++) s += person.mean[k] * face.embedding[k];
+        if (s >= PEOPLE_THRESHOLD) joins.push({ face, person, s });
+      }
+      if (Date.now() - last > 30) {
+        await nextTick();
+        if (isCancelled()) return null;
+        last = Date.now();
+      }
+    }
+    joins.sort((x, y) => y.s - x.s);
+    const joined = new Set();
+    for (const { face, person } of joins) {
+      if (joined.has(face.id) || person.photos.has(face.photoId)) continue;
+      joined.add(face.id);
+      person.photos.add(face.photoId);
+      person.faceIds.push(face.id);
+    }
+
+    const rest = chunk.filter(f => !joined.has(f.id));
+    if (rest.length < 2) continue;
+    const prepared = await prepareFaces(rest, isCancelled);
+    if (!prepared) return null;
+    for (const group of groupFaces(prepared, PEOPLE_THRESHOLD).groups) {
+      const members = group.map(i => rest[i]);
+      people.set(newPersonId(), {
+        mean: personMean(members),
+        photos: new Set(members.map(f => f.photoId)),
+        isNew: true,
+        faceIds: members.map(f => f.id),
+      });
+    }
+  }
+
+  return [...people]
+    .filter(([, p]) => p.faceIds.length > 0)
+    .map(([personId, p]) => ({ personId, isNew: p.isNew, faceIds: p.faceIds }));
+}
+
+// まだ人物に入っていない顔だけを分けて保存する。
+// considered: 前回ここで見た顔（文字列）。同じ顔ばかりなら計算し直さない
+export async function updateAlbumPeople(albumId, { considered = null, isCancelled = () => false } = {}) {
+  const epoch = db.getFaceDataEpoch();
+  const ids = await db.getUnassignedFaceIds(albumId, FacePrint.MODEL_VERSION);
+  if (ids.length > 0 && ids.join() !== considered) {
+    const faces = await db.getFacesForGrouping(albumId, FacePrint.MODEL_VERSION);
+    const entries = await planPeople(faces, isCancelled);
+    if (!entries || isCancelled()) return considered;
+    await db.addFacesToPeople(albumId, entries, epoch);
+  }
+  return (await db.getUnassignedFaceIds(albumId, FacePrint.MODEL_VERSION)).join();
 }

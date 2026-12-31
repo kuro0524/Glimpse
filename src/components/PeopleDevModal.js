@@ -4,7 +4,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Image,
   Modal,
   StyleSheet,
   Text,
@@ -25,6 +24,7 @@ import {
   scanAlbumFaces,
 } from '../utils/people';
 import DevSlider from './DevSlider';
+import FaceThumb from './FaceThumb';
 import ModalPrivacyCover, { useModalPrivacy } from './ModalPrivacyCover';
 
 const FACE_SIZE = 72;
@@ -34,26 +34,9 @@ const SELF_TEST_OK = 0.98;
 const errorText = e => e?.message ?? String(e);
 
 function Face({ face, cache }) {
-  const [uri, setUri] = useState(cache.get(face.id) ?? null);
-
-  useEffect(() => {
-    let alive = true;
-    const cached = cache.get(face.id) ?? null;
-    setUri(cached);
-    if (!cached) {
-      FacePrint.cropFace(face.imageUri, face.box)
-        .then(result => {
-          cache.set(face.id, result);
-          if (alive) setUri(result);
-        })
-        .catch(e => console.warn('[People]', '顔を切り抜けませんでした', errorText(e)));
-    }
-    return () => { alive = false; };
-  }, [face, cache]);
-
   return (
     <View style={styles.face}>
-      {uri ? <Image source={{ uri }} style={styles.faceImage} /> : <View style={styles.faceImage} />}
+      <FaceThumb face={face} size={FACE_SIZE} cache={cache} />
       <Text style={styles.faceInfo}>
         {face.quality == null ? '-' : face.quality.toFixed(2)} ・ {Math.round(face.faceWidth)}px
       </Text>
@@ -223,6 +206,5 @@ const styles = StyleSheet.create({
   section: { color: '#EBEBF5', fontSize: 14, fontWeight: '600', paddingTop: 16, paddingBottom: 8 },
   row: { flexDirection: 'row', gap: GAP, marginBottom: GAP },
   face: { width: FACE_SIZE },
-  faceImage: { width: FACE_SIZE, height: FACE_SIZE, borderRadius: 8, backgroundColor: '#2C2C2E' },
   faceInfo: { color: '#8E8E93', fontSize: 9, textAlign: 'center', marginTop: 2 },
 });

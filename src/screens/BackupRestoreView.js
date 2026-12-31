@@ -317,6 +317,7 @@ export default function BackupRestoreView({ navigation, route, mode: modeProp, o
           <Text style={styles.sectionDesc}>
             保存したバックアップファイルを選択し、リカバリーキーを入力して復元します。
             {'\n'}※ 復元時に既存のデータはすべて上書きされます。
+            {'\n'}※ 顔のデータはバックアップに含まれません。人物の名前と手直しは戻りません。
           </Text>
 
           <TouchableOpacity style={styles.filePickerBtn} onPress={handlePickFile} activeOpacity={0.8}>

@@ -14,6 +14,7 @@ import SettingsView from './src/screens/SettingsView';
 import FakeView from './src/screens/FakeView';
 import BackupRestoreView from './src/screens/BackupRestoreView';
 import TrashView from './src/screens/TrashView';
+import LicenseView from './src/screens/LicenseView';
 import * as db from './src/utils/db';
 import { isProgressRunning, unlock, useAppLock } from './src/utils/appLock';
 import * as PrivacyGuard from './modules/privacy-guard';
@@ -91,6 +92,7 @@ export default function App() {
             <Stack.Screen name="AlbumDetail" component={AlbumDetailView} options={{ title: 'アルバム' }} />
             <Stack.Screen name="PhotoViewer" component={PhotoViewerView} options={{ headerShown: false }} />
             <Stack.Screen name="Settings" component={SettingsView} options={{ title: '設定' }} />
+            <Stack.Screen name="License" component={LicenseView} options={{ title: 'ライセンス' }} />
             <Stack.Screen name="Trash" component={TrashView} options={{ title: '削除済み' }} />
             <Stack.Screen name="Fake" component={FakeView} options={{ headerShown: false, gestureEnabled: false }} />
             <Stack.Screen

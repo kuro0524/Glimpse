@@ -1,6 +1,8 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as db from '../utils/db';
+import { showAlert } from '../utils/appLock';
 
 function SettingsRow({ label, icon, color = '#EBEBF5', onPress, isLast }) {
   return (
@@ -16,6 +18,28 @@ function SettingsRow({ label, icon, color = '#EBEBF5', onPress, isLast }) {
 }
 
 export default function SettingsView({ navigation }) {
+  function confirmDeleteFaceData() {
+    showAlert(
+      '顔のデータをすべて削除',
+      '顔の特徴、人物の分け方、名前をすべて削除しますか？写真は削除されません。この操作は取り消せません。',
+      [
+        {
+          text: 'すべて削除',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await db.deleteAllFaceData();
+              showAlert('削除しました', '顔のデータをすべて削除しました。');
+            } catch (e) {
+              showAlert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
+            }
+          },
+        },
+        { text: 'キャンセル', style: 'cancel' },
+      ]
+    );
+  }
+
   return (
     <View style={styles.container}>
       <Text style={styles.sectionHeader}>セキュリティ</Text>
@@ -39,6 +63,27 @@ export default function SettingsView({ navigation }) {
           label="削除済み"
           icon="trash-outline"
           onPress={() => navigation.navigate('Trash')}
+          isLast
+        />
+      </View>
+
+      <Text style={styles.sectionHeader}>人物</Text>
+      <View style={styles.section}>
+        <SettingsRow
+          label="顔のデータをすべて削除"
+          icon="person-remove-outline"
+          color="#FF453A"
+          onPress={confirmDeleteFaceData}
+          isLast
+        />
+      </View>
+
+      <Text style={styles.sectionHeader}>このアプリについて</Text>
+      <View style={styles.section}>
+        <SettingsRow
+          label="ライセンス"
+          icon="document-text-outline"
+          onPress={() => navigation.navigate('License')}
           isLast
         />
       </View>

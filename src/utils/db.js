@@ -99,6 +99,36 @@ async function _runMigrations(db) {
       PRAGMA user_version = 4;
     `);
   }
+
+  if (version < 5) {
+    // 人物。1つの顔は1人だけに入る。
+    // person_exclusions は「この人物から外した」記録。person_id が ANY_PERSON の行は、
+    // どの人物にも自動では入れない顔（人物の顔が全部外された時に付ける）
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS people (
+        id TEXT PRIMARY KEY,
+        album_id TEXT NOT NULL,
+        name TEXT,
+        created_at INTEGER DEFAULT (strftime('%s','now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_people_album ON people (album_id);
+      CREATE TABLE IF NOT EXISTS person_faces (
+        face_id TEXT PRIMARY KEY,
+        person_id TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_person_faces_person ON person_faces (person_id);
+      CREATE TABLE IF NOT EXISTS person_exclusions (
+        face_id TEXT NOT NULL,
+        person_id TEXT NOT NULL,
+        PRIMARY KEY (face_id, person_id)
+      );
+      CREATE TABLE IF NOT EXISTS face_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      PRAGMA user_version = 5;
+    `);
+  }
 }
 
 // 起動直後は複数の画面と自動削除が同時に getDB() を呼ぶ。以前は開いている途中で
@@ -119,6 +149,7 @@ async function _openDB() {
   const conn = await SQLite.openDatabaseAsync('glimpse.db');
   await conn.execAsync(`
     PRAGMA journal_mode = WAL;
+    PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS albums (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -153,6 +184,52 @@ async function _openDB() {
   // 失敗してもアプリの動作は止めない
   applyBackupExclusion().catch(e => console.warn('[Backup] 除外の設定に失敗しました', e?.message ?? String(e)));
   return conn;
+}
+
+// ─── まとめて書き込む ─────────────────────────────────────────────────────────
+
+const quote = value => `'${String(value).replace(/'/g, "''")}'`;
+const quoteList = values => values.map(quote).join(', ');
+
+// 全部を書き込むか、何も書き込まないかのどちらかにする。
+// 1回の execAsync にまとめるので、途中に別の書き込みが混ざらない（値は埋め込むので必ず quote を通す）
+async function runAtomic(db, statements) {
+  try {
+    await db.execAsync(`BEGIN IMMEDIATE;\n${statements.join(';\n')};\nCOMMIT;`);
+  } catch (e) {
+    try { await db.execAsync('ROLLBACK'); } catch (_) {}
+    throw e;
+  }
+}
+
+// どの人物にも自動では入れない、という印
+const ANY_PERSON = '*';
+
+// 写真・アルバム・顔のどれかがなくなって、行き場のなくなった人物のデータを消す。
+// 写真を消す・移す処理の最後に、同じ書き込みの中で必ず行う。
+// ゴミ箱の写真は残っているものとして扱う（戻した時に元の人物に戻るように）
+const PRUNE_PEOPLE = [
+  `DELETE FROM person_faces WHERE NOT EXISTS (
+     SELECT 1 FROM photo_faces f
+       JOIN photos p ON p.id = f.photo_id
+       JOIN people e ON e.id = person_faces.person_id AND e.album_id = p.album_id
+      WHERE f.id = person_faces.face_id)`,
+  `DELETE FROM people WHERE NOT EXISTS (SELECT 1 FROM person_faces a WHERE a.person_id = people.id)`,
+  `DELETE FROM person_exclusions
+    WHERE NOT EXISTS (SELECT 1 FROM photo_faces f WHERE f.id = person_exclusions.face_id)
+       OR (person_id <> '${ANY_PERSON}'
+           AND NOT EXISTS (SELECT 1 FROM people e WHERE e.id = person_exclusions.person_id))`,
+];
+
+// 写真を別のアルバムに移す。元のアルバムの人物からは外れ、外した記録も消える（顔のデータは残る）
+function moveStatements(ids, targetAlbumId) {
+  return [
+    `DELETE FROM person_exclusions WHERE face_id IN (
+       SELECT f.id FROM photo_faces f JOIN photos p ON p.id = f.photo_id
+        WHERE p.id IN (${quoteList(ids)}) AND p.album_id <> ${quote(targetAlbumId)})`,
+    `UPDATE photos SET album_id = ${quote(targetAlbumId)} WHERE id IN (${quoteList(ids)})`,
+    ...PRUNE_PEOPLE,
+  ];
 }
 
 // ─── iCloud バックアップからの除外 ────────────────────────────────────────────
@@ -245,7 +322,16 @@ export async function deleteAlbum(id) {
   );
   const subs = await db.getAllAsync(`SELECT id FROM albums WHERE parent_id = ?`, [id]);
   for (const s of subs) await deleteAlbum(s.id);
-  await db.runAsync(`DELETE FROM albums WHERE id = ?`, [id]);
+  // 写真はゴミ箱に残るが、人物・名前・顔のデータはここで消す。
+  // 写真を戻すと別のアルバムに入るので、その時は顔を調べ直す
+  const inAlbum = `SELECT id FROM photos WHERE album_id = ${quote(id)}`;
+  await runAtomic(db, [
+    `DELETE FROM photo_faces WHERE photo_id IN (${inAlbum})`,
+    `DELETE FROM photo_face_scans WHERE photo_id IN (${inAlbum})`,
+    `DELETE FROM people WHERE album_id = ${quote(id)}`,
+    `DELETE FROM albums WHERE id = ${quote(id)}`,
+    ...PRUNE_PEOPLE,
+  ]);
 }
 
 export async function reorderAlbums(orderedIds) {
@@ -398,7 +484,10 @@ export async function restorePhotos(ids) {
       await db.runAsync(`UPDATE photos SET deleted_at = NULL WHERE id = ?`, [id]);
     } else {
       const orphanAlbumId = await getOrCreateOrphanAlbum();
-      await db.runAsync(`UPDATE photos SET deleted_at = NULL, album_id = ? WHERE id = ?`, [orphanAlbumId, id]);
+      await runAtomic(db, [
+        ...moveStatements([id], orphanAlbumId),
+        `UPDATE photos SET deleted_at = NULL WHERE id = ${quote(id)}`,
+      ]);
     }
   }
 }
@@ -412,10 +501,13 @@ export async function permanentlyDeletePhotos(ids) {
       if (row.thumbnail) {
         try { await FileSystem.deleteAsync(resolveUri(row.thumbnail), { idempotent: true }); } catch (_) {}
       }
-      await db.runAsync(`DELETE FROM photos WHERE id = ?`, [id]);
-      await db.runAsync(`DELETE FROM photo_features WHERE photo_id = ?`, [id]);
-      await db.runAsync(`DELETE FROM photo_faces WHERE photo_id = ?`, [id]);
-      await db.runAsync(`DELETE FROM photo_face_scans WHERE photo_id = ?`, [id]);
+      await runAtomic(db, [
+        `DELETE FROM photos WHERE id = ${quote(id)}`,
+        `DELETE FROM photo_features WHERE photo_id = ${quote(id)}`,
+        `DELETE FROM photo_faces WHERE photo_id = ${quote(id)}`,
+        `DELETE FROM photo_face_scans WHERE photo_id = ${quote(id)}`,
+        ...PRUNE_PEOPLE,
+      ]);
     }
   }
 }
@@ -533,29 +625,37 @@ export async function getPhotosMissingFaceScan(albumId, modelVersion) {
     .map(r => ({ id: r.id, imageUri: faceImageUri(r) }));
 }
 
-// 1枚分の顔を保存する。「調べ終わった」の記録は最後に書くので、途中で止まったら次に調べ直す。
-// 調べている間に写真が完全に削除されていたら、何も残さない
-export async function savePhotoFaces(photoId, modelVersion, faces) {
+// 顔のデータをすべて消すたびに増える。消す前に始まった計算の結果を、消した後に保存しないために使う
+let faceDataEpoch = 0;
+export function getFaceDataEpoch() {
+  return faceDataEpoch;
+}
+
+// 1枚分の顔を保存する。調べている間に写真が削除されていたら、何も残さない。
+// epoch には、調べ始める前の getFaceDataEpoch() を渡す
+export async function savePhotoFaces(photoId, modelVersion, faces, epoch = faceDataEpoch) {
   const db = await getDB();
-  await db.runAsync(`DELETE FROM photo_face_scans WHERE photo_id = ?`, [photoId]);
-  await db.runAsync(`DELETE FROM photo_faces WHERE photo_id = ?`, [photoId]);
+  if (epoch !== faceDataEpoch) return;
+  const id = quote(photoId);
+  const version = quote(modelVersion);
   const now = Math.floor(Date.now() / 1000);
-  for (let i = 0; i < faces.length; i++) {
-    const f = faces[i];
-    const data = new Uint8Array(f.embedding.buffer, f.embedding.byteOffset, f.embedding.byteLength);
-    await db.runAsync(
-      `INSERT INTO photo_faces
-         (id, photo_id, model_version, box_x, box_y, box_w, box_h, quality, face_width, data, created_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE EXISTS (SELECT 1 FROM photos WHERE id = ?)`,
-      [`${photoId}_f${i}`, photoId, modelVersion, ...f.box, f.quality ?? null, f.faceWidth, data, now, photoId]
-    );
-  }
-  await db.runAsync(
+  const number = v => (Number.isFinite(v) ? String(v) : 'NULL');
+  const photoExists = `WHERE EXISTS (SELECT 1 FROM photos WHERE id = ${id} AND deleted_at IS NULL)`;
+  await runAtomic(db, [
+    `DELETE FROM photo_face_scans WHERE photo_id = ${id}`,
+    `DELETE FROM photo_faces WHERE photo_id = ${id}`,
+    ...PRUNE_PEOPLE,
+    ...faces.map((f, i) => {
+      const bytes = new Uint8Array(f.embedding.buffer, f.embedding.byteOffset, f.embedding.byteLength);
+      const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+      const values = [...f.box, f.quality, f.faceWidth].map(number).join(', ');
+      return `INSERT INTO photo_faces
+          (id, photo_id, model_version, box_x, box_y, box_w, box_h, quality, face_width, data, created_at)
+        SELECT ${quote(`${photoId}_f${i}`)}, ${id}, ${version}, ${values}, x'${hex}', ${now} ${photoExists}`;
+    }),
     `INSERT INTO photo_face_scans (photo_id, model_version, face_count)
-     SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM photos WHERE id = ?)`,
-    [photoId, modelVersion, faces.length, photoId]
-  );
+     SELECT ${id}, ${version}, ${faces.length} ${photoExists}`,
+  ]);
 }
 
 // アルバム内の顔（撮影日時の順）と、写真の枚数の内訳
@@ -593,6 +693,198 @@ export async function getAlbumFaces(albumId, modelVersion) {
   };
 }
 
+// ─── People（人物） ──────────────────────────────────────────────────────────
+
+// 顔の特徴を計算して保存することに同意したか
+export async function getFaceConsent() {
+  const db = await getDB();
+  const row = await db.getFirstAsync(`SELECT value FROM face_settings WHERE key = 'consent'`);
+  return row?.value === '1';
+}
+
+export async function setFaceConsent() {
+  const db = await getDB();
+  await db.runAsync(`INSERT OR REPLACE INTO face_settings (key, value) VALUES ('consent', '1')`);
+}
+
+const DELETE_FACE_DATA = [
+  'DELETE FROM person_faces', 'DELETE FROM person_exclusions', 'DELETE FROM people',
+  'DELETE FROM photo_faces', 'DELETE FROM photo_face_scans', 'DELETE FROM face_settings',
+];
+
+// 消した内容は、しばらく glimpse.db-wal に残る。それも空にする（できなくても削除自体は終わっている）
+async function flushDeleted(db) {
+  try { await db.getFirstAsync('PRAGMA wal_checkpoint(TRUNCATE)'); } catch (_) {}
+}
+
+// 顔の特徴、人物、名前、手直し、同意の記録をすべて消す（写真は消さない）
+export async function deleteAllFaceData() {
+  const db = await getDB();
+  faceDataEpoch++;
+  await runAtomic(db, DELETE_FACE_DATA);
+  await flushDeleted(db);
+}
+
+// 人物に分けるための、アルバム内のすべての顔。ゴミ箱の写真の顔も含む（inTrash）
+export async function getFacesForGrouping(albumId, modelVersion) {
+  const db = await getDB();
+  const [rows, exclusions] = await Promise.all([
+    db.getAllAsync(
+      `SELECT f.id, f.photo_id, f.quality, f.data, a.person_id, p.deleted_at
+         FROM photos p
+         JOIN photo_faces f ON f.photo_id = p.id AND f.model_version = ?
+         LEFT JOIN person_faces a ON a.face_id = f.id
+        WHERE p.album_id = ?
+        ORDER BY COALESCE(p.taken_at, p.added_at) ASC, p.id ASC, f.box_x ASC, f.id ASC`,
+      [modelVersion, albumId]
+    ),
+    db.getAllAsync(
+      `SELECT x.face_id, x.person_id
+         FROM person_exclusions x
+         JOIN photo_faces f ON f.id = x.face_id
+         JOIN photos p ON p.id = f.photo_id
+        WHERE p.album_id = ?`,
+      [albumId]
+    ),
+  ]);
+  const excluded = new Map();
+  for (const x of exclusions) {
+    if (!excluded.has(x.face_id)) excluded.set(x.face_id, new Set());
+    excluded.get(x.face_id).add(x.person_id);
+  }
+  return rows.map(r => ({
+    id: r.id,
+    photoId: r.photo_id,
+    quality: r.quality,
+    embedding: new Float32Array(r.data.slice().buffer),
+    personId: r.person_id ?? null,
+    inTrash: r.deleted_at != null,
+    excludedFrom: excluded.get(r.id) ?? new Set(),
+    neverGroup: excluded.get(r.id)?.has(ANY_PERSON) ?? false,
+  }));
+}
+
+// どの人物にも入っていない顔の id（ゴミ箱の写真と、自動で入れない顔を除く）
+export async function getUnassignedFaceIds(albumId, modelVersion) {
+  const db = await getDB();
+  const rows = await db.getAllAsync(
+    `SELECT f.id
+       FROM photos p
+       JOIN photo_faces f ON f.photo_id = p.id AND f.model_version = ?
+      WHERE p.album_id = ? AND p.deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM person_faces a WHERE a.face_id = f.id)
+        AND NOT EXISTS (SELECT 1 FROM person_exclusions x WHERE x.face_id = f.id AND x.person_id = '${ANY_PERSON}')
+      ORDER BY f.id`,
+    [modelVersion, albumId]
+  );
+  return rows.map(r => r.id);
+}
+
+// 自動で分けた結果を保存する。entries: [{ personId, isNew, faceIds }]
+// 計算している間に、写真の移動・削除や手直しがあった顔は入れない（手直しの方を優先する）
+export async function addFacesToPeople(albumId, entries, epoch) {
+  const db = await getDB();
+  if (epoch !== faceDataEpoch || entries.length === 0) return;
+  const now = Math.floor(Date.now() / 1000);
+  await runAtomic(db, [
+    ...entries.flatMap(({ personId, isNew, faceIds }) => [
+      ...(isNew
+        ? [`INSERT INTO people (id, album_id, name, created_at)
+            VALUES (${quote(personId)}, ${quote(albumId)}, NULL, ${now})`]
+        : []),
+      `INSERT OR IGNORE INTO person_faces (face_id, person_id)
+       SELECT f.id, e.id
+         FROM photo_faces f
+         JOIN photos p ON p.id = f.photo_id
+         JOIN people e ON e.id = ${quote(personId)} AND e.album_id = p.album_id
+        WHERE f.id IN (${quoteList(faceIds)}) AND p.deleted_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM person_exclusions x
+             WHERE x.face_id = f.id AND x.person_id IN (e.id, '${ANY_PERSON}'))`,
+    ]),
+    ...PRUNE_PEOPLE,
+  ]);
+}
+
+// アルバム内の人物と、その顔（ゴミ箱の写真の顔は除く。1つも残らない人物は返さない）
+export async function getAlbumPeople(albumId) {
+  const db = await getDB();
+  const rows = await db.getAllAsync(
+    `SELECT e.id AS person_id, e.name, f.id, f.photo_id, f.box_x, f.box_y, f.box_w, f.box_h,
+            f.quality, f.face_width, p.uri, p.thumbnail, p.media_type
+       FROM people e
+       JOIN person_faces a ON a.person_id = e.id
+       JOIN photo_faces f ON f.id = a.face_id
+       JOIN photos p ON p.id = f.photo_id
+      WHERE e.album_id = ? AND p.deleted_at IS NULL
+      ORDER BY e.created_at ASC, e.id ASC, f.id ASC`,
+    [albumId]
+  );
+  const people = new Map();
+  for (const r of rows) {
+    if (!people.has(r.person_id)) people.set(r.person_id, { id: r.person_id, name: r.name ?? null, faces: [] });
+    people.get(r.person_id).faces.push({
+      id: r.id,
+      photoId: r.photo_id,
+      imageUri: faceImageUri(r),
+      box: [r.box_x, r.box_y, r.box_w, r.box_h],
+      quality: r.quality,
+      faceWidth: r.face_width,
+    });
+  }
+  return [...people.values()];
+}
+
+export async function renamePerson(personId, name) {
+  const db = await getDB();
+  await db.runAsync(`UPDATE people SET name = ? WHERE id = ?`, [name, personId]);
+}
+
+// sourceId の人物を targetId の人物に合わせる。名前は相手のものを残し、なければ元の名前を使う
+export async function mergePeople(sourceId, targetId) {
+  const db = await getDB();
+  const rows = await db.getAllAsync(`SELECT id, album_id FROM people WHERE id IN (?, ?)`, [sourceId, targetId]);
+  if (rows.length !== 2 || rows[0].album_id !== rows[1].album_id) throw new Error('PERSON_NOT_FOUND');
+  const source = quote(sourceId);
+  const target = quote(targetId);
+  await runAtomic(db, [
+    `UPDATE people SET name = COALESCE(name, (SELECT name FROM people WHERE id = ${source})) WHERE id = ${target}`,
+    `UPDATE person_faces SET person_id = ${target} WHERE person_id = ${source}`,
+    // 外した記録も引き継ぐ。ただし、まとめた後の人物に入っている顔の記録は消す（その顔は残す）
+    `INSERT OR IGNORE INTO person_exclusions (face_id, person_id)
+     SELECT face_id, ${target} FROM person_exclusions WHERE person_id = ${source}`,
+    `DELETE FROM person_exclusions
+      WHERE person_id = ${target}
+        AND face_id IN (SELECT face_id FROM person_faces WHERE person_id = ${target})`,
+    `DELETE FROM people WHERE id = ${source}`,
+    ...PRUNE_PEOPLE,
+  ]);
+}
+
+// 選んだ写真に写っている顔を、この人物から外す（写真は消さない）
+export async function removePhotosFromPerson(personId, photoIds) {
+  const db = await getDB();
+  if (photoIds.length === 0) return;
+  const person = quote(personId);
+  const removed = `SELECT a.face_id FROM person_faces a JOIN photo_faces f ON f.id = a.face_id
+                    WHERE a.person_id = ${person} AND f.photo_id IN (${quoteList(photoIds)})`;
+  await runAtomic(db, [
+    `INSERT OR IGNORE INTO person_exclusions (face_id, person_id) SELECT face_id, ${person} FROM (${removed})`,
+    `DELETE FROM person_faces WHERE face_id IN (${removed})`,
+    // 見えている顔が全部外されたら、外した顔だけで同じ人物を作り直さないよう「人物なし」に置く
+    `INSERT OR IGNORE INTO person_exclusions (face_id, person_id)
+     SELECT x.face_id, '${ANY_PERSON}' FROM person_exclusions x
+      WHERE x.person_id = ${person}
+        AND NOT EXISTS (SELECT 1 FROM person_faces a WHERE a.face_id = x.face_id)
+        AND NOT EXISTS (
+          SELECT 1 FROM person_faces a
+            JOIN photo_faces f ON f.id = a.face_id
+            JOIN photos p ON p.id = f.photo_id
+           WHERE a.person_id = ${person} AND p.deleted_at IS NULL)`,
+    ...PRUNE_PEOPLE,
+  ]);
+}
+
 export async function toggleFavorite(id) {
   const db = await getDB();
   await db.runAsync(
@@ -605,9 +897,8 @@ export async function toggleFavorite(id) {
 
 export async function movePhotos(ids, targetAlbumId) {
   const db = await getDB();
-  for (const id of ids) {
-    await db.runAsync(`UPDATE photos SET album_id = ? WHERE id = ?`, [targetAlbumId, id]);
-  }
+  if (ids.length === 0) return;
+  await runAtomic(db, moveStatements(ids, targetAlbumId));
 }
 
 export async function copyPhotos(ids, targetAlbumId) {
@@ -643,10 +934,11 @@ export async function copyPhotos(ids, targetAlbumId) {
 
 export async function wipeAllData() {
   const db = await getDB();
-  await db.execAsync(`
-    DELETE FROM photos; DELETE FROM albums; DELETE FROM photo_features;
-    DELETE FROM photo_faces; DELETE FROM photo_face_scans;
-  `);
+  faceDataEpoch++;
+  await runAtomic(db, [
+    'DELETE FROM photos', 'DELETE FROM albums', 'DELETE FROM photo_features', ...DELETE_FACE_DATA,
+  ]);
+  await flushDeleted(db);
   const dir = photosDir();
   try { await FileSystem.deleteAsync(dir, { idempotent: true }); } catch (_) {}
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true });

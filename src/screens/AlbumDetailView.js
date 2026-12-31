@@ -39,6 +39,9 @@ import {
 import * as FeaturePrint from '../../modules/feature-print';
 import DevSlider from '../components/DevSlider';
 import PeopleDevModal from '../components/PeopleDevModal';
+import PersonPickerModal from '../components/PersonPickerModal';
+import * as FacePrint from '../../modules/face-print';
+import { scanAlbumFaces, updateAlbumPeople } from '../utils/people';
 
 const CELL_GAP = 2;
 const SECTION_HEADER_HEIGHT = 36; // styles.sectionHeader の height と必ず揃える
@@ -92,7 +95,8 @@ function groupPhotosByDate(photos, dateField) {
 const DRAG_START_DX = 15;
 
 // onPress / onLongPress / onPressOut は親で useCallback した変わらない関数を渡す（下の memo では比べていない）
-function MediaCellInner({ photo, isSelecting, isSelected, onPress, onLongPress, onPressOut, cellW }) {
+// sectionKey: グループや人物の欄の印（ふだんの一覧と「〜なし」の欄では null）
+function MediaCellInner({ photo, sectionKey, isSelecting, isSelected, onPress, onLongPress, onPressOut, cellW }) {
   const [broken, setBroken] = useState(false);
   const isVideo = photo.media_type === 'video';
   const displayUri = photo.thumbnailUri ?? photo.uri;
@@ -100,7 +104,7 @@ function MediaCellInner({ photo, isSelecting, isSelected, onPress, onLongPress, 
   return (
     <TouchableOpacity
       style={[styles.cellBase, { width: cellW, height: cellW }]}
-      onPress={() => onPress(photo)}
+      onPress={() => onPress(photo, sectionKey)}
       // 長押しで拡大表示。長押しした時は onPress（選択の切り替え・ビューアを開く）は呼ばれない
       onLongPress={() => onLongPress(photo)}
       onPressOut={onPressOut}
@@ -152,6 +156,7 @@ function MediaCellInner({ photo, isSelecting, isSelected, onPress, onLongPress, 
 // 選択状態が変わったセルだけ再描画して、なぞり選択を軽くする
 const MediaCell = React.memo(MediaCellInner, (prev, next) =>
     prev.photo === next.photo &&
+    prev.sectionKey === next.sectionKey &&
     prev.isSelecting === next.isSelecting &&
     prev.isSelected === next.isSelected &&
     prev.cellW === next.cellW
@@ -213,13 +218,28 @@ export default function AlbumDetailView({ navigation, route }) {
   const [similarThreshold, setSimilarThreshold] = useState(DEFAULT_THRESHOLD);
   const [similarTick, setSimilarTick] = useState(0);
   const [peopleDevVisible, setPeopleDevVisible] = useState(false); // 開発用だけ
+  // ── 人物 ──（「似た写真」と同時にはオンにできない）
+  const [peopleOn, setPeopleOn] = useState(false);
+  // データベースに保存してある人物（db.getAlbumPeople の結果）。読み込む前は null
+  const [people, setPeople] = useState(null);
+  // similarStatus と同じ形。null 以外の間は、ふだんの一覧で全部の写真を表示する
+  const [peopleStatus, setPeopleStatus] = useState(null);
+  const [peopleTick, setPeopleTick] = useState(0);
+  const [mergeSourceId, setMergeSourceId] = useState(null); // まとめる相手を選んでいる人物
+  const peopleRunRef = useRef(0);
+  const peopleRunningRef = useRef(false);
+  const peoplePendingRef = useRef(false);
+  const peopleSkipRef = useRef(new Set()); // 顔を調べられなかった写真
+  const peopleConsideredRef = useRef(null); // 前回、分けようとした顔（updateAlbumPeople を参照）
   const similarRunRef = useRef(0);
   const similarRunningRef = useRef(false);
   const similarPendingRef = useRef(false);
   // 特徴量を作れなかった写真（壊れたファイルなど）。何度も計算し直さないように覚えておく
   const similarSkipRef = useRef(new Set());
   const [isSelecting, setIsSelecting] = useState(false);
-  const [selectedIds, setSelectedIds] = useState(new Set());
+  // 選んだ写真の id → 選んだ欄（人物の id など。ふだんの一覧では null）。
+  // 同じ写真が複数の人物の欄に並んでも、件数は写真の数になる
+  const [selectedIds, setSelectedIds] = useState(new Map());
   const [pickerVisible, setPickerVisible] = useState(false);
   const [prompt, setPrompt] = useState({ visible: false, title: '', defaultValue: '', onConfirm: null });
   const [toastMessage, setToastMessage] = useState('');
@@ -245,15 +265,15 @@ export default function AlbumDetailView({ navigation, route }) {
   const pendingOffsetRef = useRef(null);
 
   const isSelectingRef = useRef(false);
-  const selectedIdsRef = useRef(new Set());
-  const photosRef = useRef([]);
+  const selectedIdsRef = useRef(new Map());
+  const displayCellsRef = useRef([]);
   const sortModeRef = useRef('added_at');
 
   const dragActiveRef = useRef(false);
   const dragModeRef = useRef('select');
   const dragStartIdxRef = useRef(-1);
   const lastCellIdxRef = useRef(-1);
-  const initSelectedRef = useRef(new Set());
+  const initSelectedRef = useRef(new Map());
   const lastPageXRef = useRef(0);
   const lastPageYRef = useRef(0);
   const autoScrollTimerRef = useRef(null);
@@ -266,7 +286,6 @@ export default function AlbumDetailView({ navigation, route }) {
   const isBulkDeletingRef = useRef(false);
   const cellYOffsetsRef = useRef([]);
   const containerWidthRef = useRef(0);
-  const photoFlatIndexRef = useRef(new Map());
   // ──────────────────────────────────────────────────────────────────────────
 
   useEffect(() => { isSelectingRef.current = isSelecting; }, [isSelecting]);
@@ -295,34 +314,47 @@ export default function AlbumDetailView({ navigation, route }) {
   // 計算中・0件・エラーの時は、ふだんの一覧で全部の写真を表示する
   const showGroups = similarOn && !similarStatus && similarGroups.length > 0;
 
-  // 画面に並んでいる順の写真。なぞり選択の範囲はこの順で決める
-  const displayPhotos = useMemo(
-    () => (showGroups ? [...similarGroups.flat(), ...similarRest] : photos),
-    [showGroups, similarGroups, similarRest, photos]
-  );
-  useEffect(() => {
-    photosRef.current = displayPhotos;
-    // なぞり選択の途中で並びが変わったら（計算が終わってグループ表示に切り替わった時など）、
-    // 番号がずれて別の写真を選ばないよう、そのなぞり選択はそこで終わりにする
-    if (dragActiveRef.current) {
-      stopAutoScroll();
-      dragActiveRef.current = false;
-    }
-  }, [displayPhotos]);
+  // 人物の欄。今ある写真だけにして、枚数の多い順に並べる（欄の中は選択中の並べ替えの順）
+  const peopleSections = useMemo(() => {
+    if (!peopleOn || !people) return [];
+    return people
+      .map(person => {
+        const ids = new Set(person.faces.map(f => f.photoId));
+        return { ...person, photos: photos.filter(p => ids.has(p.id)) };
+      })
+      .filter(person => person.photos.length > 0)
+      .sort((a, b) => b.photos.length - a.photos.length) // 同じ枚数なら、先にできた人物が先
+      .map((person, i) => ({ ...person, label: person.name ?? `人物${i + 1}` }));
+  }, [peopleOn, people, photos]);
+
+  // どの人物にも入らない写真・動画。photos から引き算で作るので、どの写真も必ず1回は表示される
+  const peopleRest = useMemo(() => {
+    const inPeople = new Set(peopleSections.flatMap(s => s.photos.map(p => p.id)));
+    return photos.filter(p => !inPeople.has(p.id));
+  }, [peopleSections, photos]);
+
+  const showPeople = peopleOn && !peopleStatus && peopleSections.length > 0;
 
   // Build display rows (section headers + photo rows)
   const displayData = useMemo(() => {
+    const pushSection = (rows, label, items, sectionKey = null) => {
+      rows.push({ type: 'header', label, sectionKey });
+      for (let i = 0; i < items.length; i += NUM_COLS) {
+        rows.push({ type: 'row', photos: items.slice(i, i + NUM_COLS), sectionKey });
+      }
+    };
     if (showGroups) {
       // 日付の見出しと同じ形で「グループ1 ・ 4枚」の見出しを付け、最後に残りの写真を並べる
       const rows = [];
-      const pushSection = (label, items) => {
-        rows.push({ type: 'header', label });
-        for (let i = 0; i < items.length; i += NUM_COLS) {
-          rows.push({ type: 'row', photos: items.slice(i, i + NUM_COLS) });
-        }
-      };
-      similarGroups.forEach((group, gi) => pushSection(`グループ${gi + 1} ・ ${group.length}枚`, group));
-      if (similarRest.length > 0) pushSection(`似た写真なし ・ ${similarRest.length}枚`, similarRest);
+      similarGroups.forEach((group, gi) =>
+        pushSection(rows, `グループ${gi + 1} ・ ${group.length}枚`, group, `similar-${gi}`));
+      if (similarRest.length > 0) pushSection(rows, `似た写真なし ・ ${similarRest.length}枚`, similarRest);
+      return rows;
+    }
+    if (showPeople) {
+      const rows = [];
+      for (const s of peopleSections) pushSection(rows, `${s.label} ・ ${s.photos.length}枚`, s.photos, s.id);
+      if (peopleRest.length > 0) pushSection(rows, `人物なし ・ ${peopleRest.length}枚`, peopleRest);
       return rows;
     }
     const isGrouped = sortMode !== 'manual';
@@ -343,7 +375,24 @@ export default function AlbumDetailView({ navigation, route }) {
       }
     }
     return rows;
-  }, [photos, sortMode, NUM_COLS, showGroups, similarGroups, similarRest]);
+  }, [photos, sortMode, NUM_COLS, showGroups, similarGroups, similarRest, showPeople, peopleSections, peopleRest]);
+
+  // 画面に並んでいる順のマス。なぞり選択の番号と範囲はこの順で決める。
+  // 人物の表示では同じ写真が何度も並ぶので、写真の id ではなくマスの順番で数える
+  const displayCells = useMemo(
+    () => displayData.flatMap(row =>
+      (row.photos ?? []).map(photo => ({ photo, sectionKey: row.sectionKey ?? null }))),
+    [displayData]
+  );
+  useEffect(() => {
+    displayCellsRef.current = displayCells;
+    // なぞり選択の途中で並びが変わったら（計算が終わってグループ表示に切り替わった時など）、
+    // 番号がずれて別の写真を選ばないよう、そのなぞり選択はそこで終わりにする
+    if (dragActiveRef.current) {
+      stopAutoScroll();
+      dragActiveRef.current = false;
+    }
+  }, [displayCells]);
 
   // Map photo id → flat index for navigation
   // （ビューアは並べ替えの順で全件を開くので、似た写真の表示中もこちらの番号を使う）
@@ -353,35 +402,30 @@ export default function AlbumDetailView({ navigation, route }) {
     return map;
   }, [photos]);
 
-  // なぞり選択の当たり判定用：画面に並んでいる順の番号
-  const displayIndex = useMemo(() => {
-    const map = new Map();
-    displayPhotos.forEach((p, i) => map.set(p.id, i));
-    return map;
-  }, [displayPhotos]);
-  useEffect(() => { photoFlatIndexRef.current = displayIndex; }, [displayIndex]);
-
   // セルのタップ。MediaCell は onPress が変わっても描き直さない（似た写真の表示に切り替えても
   // 同じ写真のセルは描き直されない）ので、その時点の状態は ref から読む
   const viewerIndexRef = useRef(new Map());
-  const similarGroupsRef = useRef([]); // グループ表示をしていない時は空
+  const sectionPhotosRef = useRef(new Map()); // 欄の印 → その欄の写真（グループ・人物の表示の時だけ）
   useEffect(() => { viewerIndexRef.current = photoFlatIndex; }, [photoFlatIndex]);
   useEffect(() => {
-    similarGroupsRef.current = showGroups ? similarGroups : [];
-  }, [showGroups, similarGroups]);
+    const map = new Map();
+    if (showGroups) similarGroups.forEach((group, gi) => map.set(`similar-${gi}`, group));
+    if (showPeople) peopleSections.forEach(s => map.set(s.id, s.photos));
+    sectionPhotosRef.current = map;
+  }, [showGroups, similarGroups, showPeople, peopleSections]);
 
-  const handleCellPress = useCallback((photo) => {
+  const handleCellPress = useCallback((photo, sectionKey = null) => {
     if (isSelectingRef.current) {
       setSelectedIds(prev => {
-        const next = new Set(prev);
-        next.has(photo.id) ? next.delete(photo.id) : next.add(photo.id);
+        const next = new Map(prev);
+        next.has(photo.id) ? next.delete(photo.id) : next.set(photo.id, sectionKey);
         return next;
       });
       return;
     }
-    // グループの写真は、そのグループだけをビューアで左右に見られるようにする。
-    // 「似た写真なし」の写真は、ふだんと同じくアルバム全体を見られる
-    const group = similarGroupsRef.current.find(g => g.some(p => p.id === photo.id));
+    // グループや人物の写真は、押した欄の写真だけをビューアで左右に見られるようにする。
+    // 「似た写真なし」「人物なし」の写真は、ふだんと同じくアルバム全体を見られる
+    const group = sectionPhotosRef.current.get(sectionKey);
     if (group) {
       navigation.navigate('PhotoViewer', {
         albumId,
@@ -469,11 +513,226 @@ export default function AlbumDetailView({ navigation, route }) {
     similarStatus?.phase === 'error' ? '似た写真を探せませんでした' :
     similarResult ? `${similarGroups.length}グループ ・ 似た写真なし ${similarRest.length}枚` : '';
 
+  // ── 人物：まだ調べていない写真の顔を調べ、新しい顔だけを人物に分ける ──────────────
+  // 分け方・名前・手直しはデータベースに保存してあるので、開くたびに全部を分け直すことはない。
+  // 新しく調べる写真がない時は、今の表示のまま裏で確かめる（一覧がちらつかないように）
+  useEffect(() => () => { peopleRunRef.current++; }, []); // 画面を閉じたら止める
+
+  useEffect(() => {
+    if (!peopleOn) {
+      peopleRunRef.current++; // 調べ終わった分は保存されているので、次は続きから
+      setPeople(null);
+      setPeopleStatus(null);
+      return;
+    }
+    if (peopleRunningRef.current) {
+      peoplePendingRef.current = true;
+      return;
+    }
+    const run = ++peopleRunRef.current;
+    const cancelled = () => run !== peopleRunRef.current;
+    peopleRunningRef.current = true;
+    (async () => {
+      const scan = await scanAlbumFaces(albumId, {
+        skip: peopleSkipRef.current,
+        onFailed: id => peopleSkipRef.current.add(id),
+        onProgress: ({ current, total }) => {
+          if (!cancelled() && total > 0) setPeopleStatus({ phase: 'checking', current, total });
+        },
+        isCancelled: cancelled,
+      });
+      if (cancelled()) return;
+      if (scan.scanned > 0) setPeopleStatus({ phase: 'grouping' });
+      peopleConsideredRef.current = await updateAlbumPeople(albumId, {
+        considered: peopleConsideredRef.current,
+        isCancelled: cancelled,
+      });
+      if (cancelled()) return;
+      const result = await db.getAlbumPeople(albumId);
+      if (cancelled()) return;
+      setPeople(result);
+      // 1枚も調べられなかった（モデルが動かないなど）
+      const failed = result.length === 0 && scan.scanned === 0 && scan.failed > 0;
+      setPeopleStatus(failed ? { phase: 'error' } : null);
+    })()
+      .catch(e => {
+        console.warn('[People]', e?.message ?? String(e));
+        if (!cancelled()) setPeopleStatus({ phase: 'error' });
+      })
+      .finally(() => {
+        peopleRunningRef.current = false;
+        if (peoplePendingRef.current) {
+          peoplePendingRef.current = false;
+          setPeopleTick(t => t + 1);
+        }
+      });
+  }, [peopleOn, photos, albumId, peopleTick]);
+
+  // 初めて使う時だけ説明を出し、同意したら始める
+  async function withFaceConsent(start) {
+    try {
+      if (await db.getFaceConsent()) {
+        start();
+        return;
+      }
+    } catch (e) {
+      showAlert('エラー', `人物の表示を始められませんでした。\n${e?.message ?? String(e)}`);
+      return;
+    }
+    showAlert(
+      '人物ごとに表示',
+      '顔の特徴を端末の中だけで計算し、保存します。外部には送りません。\n\n保存したデータは、設定の「顔のデータをすべて削除」でいつでも消せます。',
+      [
+        { text: 'キャンセル', style: 'cancel' },
+        {
+          text: '同意して始める',
+          onPress: async () => {
+            try {
+              await db.setFaceConsent();
+              start();
+            } catch (e) {
+              showAlert('エラー', `人物の表示を始められませんでした。\n${e?.message ?? String(e)}`);
+            }
+          },
+        },
+      ]
+    );
+  }
+
+  function toggleSimilar() {
+    setPeopleOn(false);
+    setSimilarOn(v => !v);
+  }
+
+  function togglePeople() {
+    if (peopleOn) {
+      setPeopleOn(false);
+      return;
+    }
+    if (!FacePrint.isAvailable) {
+      showToast('このアプリには人物の機能が入っていません');
+      return;
+    }
+    withFaceConsent(() => {
+      peopleSkipRef.current = new Set();
+      peopleConsideredRef.current = null;
+      setPeopleStatus({ phase: 'grouping' }); // 読み込むまでは全部の写真を表示する
+      setSimilarOn(false);
+      setPeopleOn(true);
+    });
+  }
+
+  // 手直しのあとの読み直し。人物の平均が変わるので、入っていない顔も改めて見る
+  function reloadPeople() {
+    peopleConsideredRef.current = null;
+    setPeopleTick(t => t + 1);
+  }
+
+  // 見出しの「…」
+  function showPersonMenu(person) {
+    const canMerge = peopleSections.length > 1;
+    ActionSheetIOS.showActionSheetWithOptions(
+      {
+        title: person.label,
+        options: ['キャンセル', person.name ? '名前を変更' : '名前を付ける', ...(canMerge ? ['ほかの人物とまとめる'] : [])],
+        cancelButtonIndex: 0,
+      },
+      (i) => {
+        if (i === 1) namePerson(person);
+        if (canMerge && i === 2) setMergeSourceId(person.id);
+      }
+    );
+  }
+
+  function namePerson(person) {
+    setPrompt({
+      visible: true,
+      title: person.name ? '名前を変更' : '名前を付ける',
+      defaultValue: person.name ?? '',
+      onConfirm: async (name) => {
+        setPrompt(p => ({ ...p, visible: false }));
+        try {
+          await db.renamePerson(person.id, name);
+          reloadPeople();
+        } catch (e) {
+          showAlert('エラー', `名前を保存できませんでした。\n${e?.message ?? String(e)}`);
+        }
+      },
+    });
+  }
+
+  function confirmMerge(source, target) {
+    const name = target.name ?? source.name;
+    showAlert(
+      '人物をまとめる',
+      `「${source.label}」を「${target.label}」にまとめますか？${name ? `\n名前は「${name}」になります。` : ''}\nこの操作は取り消せません。`,
+      [
+        {
+          text: 'まとめる',
+          onPress: async () => {
+            try {
+              await db.mergePeople(source.id, target.id);
+              showToast('人物をまとめました');
+            } catch (e) {
+              showAlert('エラー', `まとめられませんでした。\n${e?.message ?? String(e)}`);
+            }
+            reloadPeople();
+          },
+        },
+        { text: 'キャンセル', style: 'cancel' },
+      ]
+    );
+  }
+
+  // 選んだ写真が、すべて同じ人物の欄で選んだものの時だけ、その人物
+  const selectedPerson = useMemo(() => {
+    if (!showPeople || selectedIds.size === 0) return null;
+    const keys = new Set(selectedIds.values());
+    if (keys.size !== 1) return null;
+    const person = peopleSections.find(s => keys.has(s.id));
+    if (!person) return null;
+    const ids = new Set(person.photos.map(p => p.id));
+    return [...selectedIds.keys()].every(id => ids.has(id)) ? person : null;
+  }, [showPeople, selectedIds, peopleSections]);
+
+  function confirmRemoveFromPerson(person) {
+    const ids = [...selectedIds.keys()];
+    showAlert('この人物から外す', `${ids.length}枚を「${person.label}」から外しますか？\n元の人物に戻す操作はありません。`, [
+      {
+        text: '外す',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await db.removePhotosFromPerson(person.id, ids);
+            cancelSelect();
+            showToast(`「${person.label}」から外しました`);
+          } catch (e) {
+            showAlert('エラー', `外せませんでした。\n${e?.message ?? String(e)}`);
+          }
+          reloadPeople();
+        },
+      },
+      { text: 'キャンセル', style: 'cancel' },
+    ]);
+  }
+
+  const mergeSource = mergeSourceId ? peopleSections.find(s => s.id === mergeSourceId) : null;
+
+  const peopleStatusText = !peopleOn ? '' :
+    peopleStatus?.phase === 'checking' ? `${peopleStatus.current}/${peopleStatus.total}枚を確認中` :
+    peopleStatus?.phase === 'grouping' ? '人物を探しています…' :
+    peopleStatus?.phase === 'error' ? '人物を調べられませんでした' :
+    people ? `${peopleSections.length}人 ・ 人物なし ${peopleRest.length}枚` : '';
+  const groupStatusText = similarStatusText || peopleStatusText;
+
   // Precompute cumulative y-offsets for each displayData row for calculation-based hit testing
   useEffect(() => {
     let y = 0;
+    let start = 0; // この行の最初のマスの番号（displayCells の順）
     cellYOffsetsRef.current = displayData.map(item => {
-      const entry = { type: item.type, y, photos: item.photos ?? [] };
+      const count = item.photos?.length ?? 0;
+      const entry = { type: item.type, y, start, count };
+      start += count;
       y += (item.type === 'header' ? SECTION_HEADER_HEIGHT : CELL_W) + CELL_GAP;
       return entry;
     });
@@ -508,8 +767,7 @@ export default function AlbumDetailView({ navigation, route }) {
       const item = offsets[i];
       if (item.type !== 'row') continue;
       if (localY >= item.y && localY < item.y + cw + CELL_GAP) {
-        if (col >= item.photos.length) return -1;
-        return photoFlatIndexRef.current.get(item.photos[col].id) ?? -1;
+        return col < item.count ? item.start + col : -1;
       }
     }
     return -1;
@@ -518,13 +776,12 @@ export default function AlbumDetailView({ navigation, route }) {
   const applyRangeSelection = useCallback((startIdx, endIdx) => {
     const lo = Math.min(startIdx, endIdx);
     const hi = Math.max(startIdx, endIdx);
-    const ps = photosRef.current;
-    const next = new Set(initSelectedRef.current);
-    for (let i = lo; i <= hi; i++) {
-      if (i < ps.length) {
-        const id = ps[i].id;
-        dragModeRef.current === 'select' ? next.add(id) : next.delete(id);
-      }
+    const cells = displayCellsRef.current;
+    const next = new Map(initSelectedRef.current);
+    for (let i = lo; i <= hi && i < cells.length; i++) {
+      const { photo, sectionKey } = cells[i];
+      if (dragModeRef.current !== 'select') next.delete(photo.id);
+      else if (!next.has(photo.id)) next.set(photo.id, sectionKey);
     }
     setSelectedIds(next);
   }, []);
@@ -596,9 +853,9 @@ export default function AlbumDetailView({ navigation, route }) {
       lastPageXRef.current = pageX;
       lastPageYRef.current = pageY;
       if (si !== -1) {
-        const photoId = photosRef.current[si]?.id;
+        const photoId = displayCellsRef.current[si]?.photo.id;
         dragModeRef.current = selectedIdsRef.current.has(photoId) ? 'deselect' : 'select';
-        initSelectedRef.current = new Set(selectedIdsRef.current);
+        initSelectedRef.current = new Map(selectedIdsRef.current);
         const curIdx = getCellIndex(pageX, pageY);
         const ci = curIdx !== -1 ? curIdx : si;
         lastCellIdxRef.current = ci;
@@ -696,7 +953,7 @@ export default function AlbumDetailView({ navigation, route }) {
   function cancelSelect() {
     pendingOffsetRef.current = scrollOffsetRef.current;
     setIsSelecting(false);
-    setSelectedIds(new Set());
+    setSelectedIds(new Map());
   }
 
 
@@ -741,7 +998,7 @@ export default function AlbumDetailView({ navigation, route }) {
               .then(() => showToast('似た写真の計算が終わりました'))
               .catch(e => console.warn('[Similar]', e?.message ?? String(e)));
           }
-          if (__DEV__ && i === 7) setPeopleDevVisible(true);
+          if (__DEV__ && i === 7) withFaceConsent(() => setPeopleDevVisible(true));
         }
       );
     } else {
@@ -995,7 +1252,7 @@ export default function AlbumDetailView({ navigation, route }) {
           // 確認ダイアログが二重に出て両方とも押された場合などに、まとめて削除が重ならないようにする
           if (isBulkDeletingRef.current) return;
           isBulkDeletingRef.current = true;
-          const idsToDelete = [...selectedIds];
+          const idsToDelete = [...selectedIds.keys()];
           const total = idsToDelete.length;
           setDeleteProgress({ visible: true, current: 0, total });
           try {
@@ -1023,7 +1280,7 @@ export default function AlbumDetailView({ navigation, route }) {
   async function handlePickerSelect(targetAlbum) {
     setPickerVisible(false);
     try {
-      await db.movePhotos([...selectedIds], targetAlbum.id);
+      await db.movePhotos([...selectedIds.keys()], targetAlbum.id);
       cancelSelect();
       await loadData();
     } catch (e) {
@@ -1048,7 +1305,7 @@ export default function AlbumDetailView({ navigation, route }) {
       return;
     }
     try {
-      const rows = await Promise.all([...selectedIds].map(id => db.getPhotoById(id)));
+      const rows = await Promise.all([...selectedIds.keys()].map(id => db.getPhotoById(id)));
       for (const row of rows) {
         if (row?.uri) await MediaLibrary.createAssetAsync(row.uri);
       }
@@ -1084,16 +1341,24 @@ export default function AlbumDetailView({ navigation, route }) {
           <View style={styles.similarRow}>
             <TouchableOpacity
               style={[styles.similarToggle, similarOn && styles.similarToggleOn]}
-              onPress={() => setSimilarOn(v => !v)}
+              onPress={toggleSimilar}
               activeOpacity={0.7}
             >
               <Ionicons name="copy-outline" size={14} color={similarOn ? '#111111' : '#EBEBF5'} />
               <Text style={[styles.similarToggleText, similarOn && styles.similarToggleTextOn]}>似た写真</Text>
             </TouchableOpacity>
-            {similarStatusText !== '' && (
-              <Text style={styles.similarStatus} numberOfLines={1}>{similarStatusText}</Text>
-            )}
+            <TouchableOpacity
+              style={[styles.similarToggle, peopleOn && styles.similarToggleOn]}
+              onPress={togglePeople}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="people-outline" size={14} color={peopleOn ? '#111111' : '#EBEBF5'} />
+              <Text style={[styles.similarToggleText, peopleOn && styles.similarToggleTextOn]}>人物</Text>
+            </TouchableOpacity>
           </View>
+        )}
+        {photos.length > 0 && groupStatusText !== '' && (
+          <Text style={styles.similarStatus} numberOfLines={1}>{groupStatusText}</Text>
         )}
 
         {/* 開発用だけ：しきい値をその場で動かしてグループを作り直す */}
@@ -1121,7 +1386,7 @@ export default function AlbumDetailView({ navigation, route }) {
           ref={flatListRef}
           data={displayData}
           keyExtractor={(item, index) =>
-            item.type === 'header' ? `hdr-${item.label}` : `row-${index}`
+            item.type === 'header' ? `hdr-${item.sectionKey ?? item.label}` : `row-${index}`
           }
           numColumns={1}
           contentContainerStyle={styles.photoGrid}
@@ -1149,7 +1414,25 @@ export default function AlbumDetailView({ navigation, route }) {
           ) : null}
           renderItem={({ item }) => {
             if (item.type === 'header') {
-              return <Text style={styles.sectionHeader}>{item.label}</Text>;
+              const person = showPeople ? peopleSections.find(s => s.id === item.sectionKey) : null;
+              if (!person) return <Text style={styles.sectionHeader} numberOfLines={1}>{item.label}</Text>;
+              // 名前が長くても枚数は必ず見えるようにする。高さは SECTION_HEADER_HEIGHT のまま
+              return (
+                <View style={styles.personHeader}>
+                  <Text style={[styles.sectionHeader, styles.personName]} numberOfLines={1}>{person.label}</Text>
+                  <Text style={[styles.sectionHeader, styles.personCount]}>{` ・ ${person.photos.length}枚`}</Text>
+                  <View style={styles.personSpacer} />
+                  {!isSelecting && (
+                    <TouchableOpacity
+                      style={styles.personMenu}
+                      onPress={() => showPersonMenu(person)}
+                      accessibilityLabel={`${person.label}のメニュー`}
+                    >
+                      <Ionicons name="ellipsis-horizontal" size={18} color="#EBEBF5" />
+                    </TouchableOpacity>
+                  )}
+                </View>
+              );
             }
             return (
               <View style={[styles.photoRow, { gap: CELL_GAP }]}>
@@ -1157,6 +1440,7 @@ export default function AlbumDetailView({ navigation, route }) {
                   <MediaCell
                     key={photo.id}
                     photo={photo}
+                    sectionKey={item.sectionKey ?? null}
                     cellW={CELL_W}
                     isSelecting={isSelecting}
                     isSelected={selectedIds.has(photo.id)}
@@ -1201,6 +1485,15 @@ export default function AlbumDetailView({ navigation, route }) {
             <Ionicons name="download-outline" size={24} color={hasSelection ? '#EBEBF5' : '#636366'} />
             <Text style={[styles.actionBtnText, { color: hasSelection ? '#EBEBF5' : '#636366' }]}>写真に保存</Text>
           </TouchableOpacity>
+          {selectedPerson && (
+            <>
+              <View style={styles.actionSep} />
+              <TouchableOpacity style={styles.actionBtn} onPress={() => confirmRemoveFromPerson(selectedPerson)}>
+                <Ionicons name="person-remove-outline" size={24} color="#EBEBF5" />
+                <Text style={[styles.actionBtnText, { color: '#EBEBF5' }]} numberOfLines={1} adjustsFontSizeToFit>この人物から外す</Text>
+              </TouchableOpacity>
+            </>
+          )}
         </View>
       )}
 
@@ -1217,6 +1510,15 @@ export default function AlbumDetailView({ navigation, route }) {
           onClose={closePreview}
           onSave={() => { const p = preview.photo; closePreview(); saveOneToPhotos(p); }}
           onDelete={() => { const p = preview.photo; closePreview(); deleteOne(p); }}
+        />
+      )}
+
+      {mergeSource && (
+        <PersonPickerModal
+          title={`「${mergeSource.label}」とまとめる相手`}
+          people={peopleSections.filter(s => s.id !== mergeSource.id)}
+          onPick={(target) => { setMergeSourceId(null); confirmMerge(mergeSource, target); }}
+          onCancel={() => setMergeSourceId(null)}
         />
       )}
 
@@ -1423,6 +1725,11 @@ const styles = StyleSheet.create({
   similarToggleOn: { backgroundColor: '#EBEBF5' },
   similarToggleText: { color: '#EBEBF5', fontSize: 13, fontWeight: '500' },
   similarToggleTextOn: { color: '#111111' },
-  similarStatus: { flex: 1, color: '#8E8E93', fontSize: 12 },
+  similarStatus: { color: '#8E8E93', fontSize: 12, marginTop: 6 },
+  personHeader: { flexDirection: 'row', height: SECTION_HEADER_HEIGHT },
+  personName: { flexShrink: 1, paddingRight: 0 },
+  personCount: { paddingHorizontal: 0 },
+  personSpacer: { flex: 1 },
+  personMenu: { width: 48, height: SECTION_HEADER_HEIGHT, alignItems: 'center', justifyContent: 'center' },
   devSlider: { marginTop: 6 },
 });
