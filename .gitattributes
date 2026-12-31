@@ -1,0 +1,2 @@
+# パッチは改行が LF でないと、EAS のビルド（Mac）で当たらない
+patches/*.patch text eol=lf

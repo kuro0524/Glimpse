@@ -6,7 +6,8 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "postinstall": "patch-package --error-on-fail"
   },
   "dependencies": {
     "@expo/vector-icons": "15.1.1",
@@ -45,6 +46,7 @@
   },
   "private": true,
   "devDependencies": {
-    "babel-preset-expo": "^54.0.10"
+    "babel-preset-expo": "^54.0.10",
+    "patch-package": "8.0.1"
   }
 }
