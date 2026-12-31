@@ -43,12 +43,14 @@ export const DEV_THRESHOLD_MAX = 0.7;
 // 全員との距離が しきい値 × LINK_FACTOR 以下の時だけ合わせる（連鎖で大きくなりすぎるのを防ぐ）
 const LINK_FACTOR = 1.25;
 
-// ネイティブから受け取る組み合わせ：スライダーの最大値 × LINK_FACTOR までの距離を受け取っておけば、
-// しきい値を動かしても計算し直さずにグループを作り直せる
-const PAIR_MAX_DISTANCE = DEV_THRESHOLD_MAX * LINK_FACTOR + 0.02;
+// ネイティブから受け取る組み合わせの距離の上限。グループ作りに使うのは しきい値 × LINK_FACTOR まで。
+// 開発用はスライダーの最大値に合わせて広めに受け取り、しきい値を動かしても計算し直さずに済むようにする。
+// 本番はしきい値が動かないので、組が増えすぎないよう必要な分だけにする
+const PAIR_MAX_DISTANCE = (__DEV__ ? DEV_THRESHOLD_MAX : DEFAULT_THRESHOLD) * LINK_FACTOR + 0.02;
 
-// 各写真について近いものを何枚まで覚えておくか（1グループの大きさの実質の上限にもなる）
-const NEIGHBORS_PER_PHOTO = 30;
+// 各写真について近いものを何枚まで覚えておくか。
+// 似た写真がこれより多いと距離の分からない組ができ、「似ていない」扱いになってグループから余りが出る
+const NEIGHBORS_PER_PHOTO = 200;
 
 // SQLite から一度に読む特徴量の件数（768次元なら1回あたり約600KB）
 const PAGE_SIZE = 200;

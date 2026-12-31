@@ -282,24 +282,45 @@ export default function AlbumDetailView({ navigation, route }) {
     [similarOn, similarResult, similarThreshold, photos]
   );
 
+  // グループに入らなかった写真・動画（解析できなかったものも含む）。photos の並び順のまま。
+  // photos から引き算で作るので、グループと合わせると必ず photos と同じ枚数になる
+  const similarRest = useMemo(() => {
+    const grouped = new Set(similarGroups.flat().map(p => p.id));
+    return photos.filter(p => !grouped.has(p.id));
+  }, [similarGroups, photos]);
+
+  // グループ表示にするのは計算が終わってグループがある時だけ。
+  // 計算中・0件・エラーの時は、ふだんの一覧で全部の写真を表示する
+  const showGroups = similarOn && !similarStatus && similarGroups.length > 0;
+
   // 画面に並んでいる順の写真。なぞり選択の範囲はこの順で決める
   const displayPhotos = useMemo(
-    () => (similarOn ? similarGroups.flat() : photos),
-    [similarOn, similarGroups, photos]
+    () => (showGroups ? [...similarGroups.flat(), ...similarRest] : photos),
+    [showGroups, similarGroups, similarRest, photos]
   );
-  useEffect(() => { photosRef.current = displayPhotos; }, [displayPhotos]);
+  useEffect(() => {
+    photosRef.current = displayPhotos;
+    // なぞり選択の途中で並びが変わったら（計算が終わってグループ表示に切り替わった時など）、
+    // 番号がずれて別の写真を選ばないよう、そのなぞり選択はそこで終わりにする
+    if (dragActiveRef.current) {
+      stopAutoScroll();
+      dragActiveRef.current = false;
+    }
+  }, [displayPhotos]);
 
   // Build display rows (section headers + photo rows)
   const displayData = useMemo(() => {
-    if (similarOn) {
-      // 日付の見出しと同じ形で「グループ1 ・ 4枚」の見出しを付ける
+    if (showGroups) {
+      // 日付の見出しと同じ形で「グループ1 ・ 4枚」の見出しを付け、最後に残りの写真を並べる
       const rows = [];
-      similarGroups.forEach((group, gi) => {
-        rows.push({ type: 'header', label: `グループ${gi + 1} ・ ${group.length}枚` });
-        for (let i = 0; i < group.length; i += NUM_COLS) {
-          rows.push({ type: 'row', photos: group.slice(i, i + NUM_COLS) });
+      const pushSection = (label, items) => {
+        rows.push({ type: 'header', label });
+        for (let i = 0; i < items.length; i += NUM_COLS) {
+          rows.push({ type: 'row', photos: items.slice(i, i + NUM_COLS) });
         }
-      });
+      };
+      similarGroups.forEach((group, gi) => pushSection(`グループ${gi + 1} ・ ${group.length}枚`, group));
+      if (similarRest.length > 0) pushSection(`似た写真なし ・ ${similarRest.length}枚`, similarRest);
       return rows;
     }
     const isGrouped = sortMode !== 'manual';
@@ -320,7 +341,7 @@ export default function AlbumDetailView({ navigation, route }) {
       }
     }
     return rows;
-  }, [photos, sortMode, NUM_COLS, similarOn, similarGroups]);
+  }, [photos, sortMode, NUM_COLS, showGroups, similarGroups, similarRest]);
 
   // Map photo id → flat index for navigation
   // （ビューアは並べ替えの順で全件を開くので、似た写真の表示中もこちらの番号を使う）
@@ -341,13 +362,11 @@ export default function AlbumDetailView({ navigation, route }) {
   // セルのタップ。MediaCell は onPress が変わっても描き直さない（似た写真の表示に切り替えても
   // 同じ写真のセルは描き直されない）ので、その時点の状態は ref から読む
   const viewerIndexRef = useRef(new Map());
-  const similarOnRef = useRef(false);
-  const similarGroupsRef = useRef([]);
+  const similarGroupsRef = useRef([]); // グループ表示をしていない時は空
   useEffect(() => { viewerIndexRef.current = photoFlatIndex; }, [photoFlatIndex]);
   useEffect(() => {
-    similarOnRef.current = similarOn;
-    similarGroupsRef.current = similarGroups;
-  }, [similarOn, similarGroups]);
+    similarGroupsRef.current = showGroups ? similarGroups : [];
+  }, [showGroups, similarGroups]);
 
   const handleCellPress = useCallback((photo) => {
     if (isSelectingRef.current) {
@@ -358,18 +377,17 @@ export default function AlbumDetailView({ navigation, route }) {
       });
       return;
     }
-    // 似た写真の表示中は、そのグループの写真だけをビューアで左右に見られるようにする
-    if (similarOnRef.current) {
-      const group = similarGroupsRef.current.find(g => g.some(p => p.id === photo.id));
-      if (group) {
-        navigation.navigate('PhotoViewer', {
-          albumId,
-          sortMode: sortModeRef.current,
-          photoIds: group.map(p => p.id),
-          initialIndex: Math.max(0, group.findIndex(p => p.id === photo.id)),
-        });
-        return;
-      }
+    // グループの写真は、そのグループだけをビューアで左右に見られるようにする。
+    // 「似た写真なし」の写真は、ふだんと同じくアルバム全体を見られる
+    const group = similarGroupsRef.current.find(g => g.some(p => p.id === photo.id));
+    if (group) {
+      navigation.navigate('PhotoViewer', {
+        albumId,
+        sortMode: sortModeRef.current,
+        photoIds: group.map(p => p.id),
+        initialIndex: Math.max(0, group.findIndex(p => p.id === photo.id)),
+      });
+      return;
     }
     navigation.navigate('PhotoViewer', {
       albumId,
@@ -399,7 +417,13 @@ export default function AlbumDetailView({ navigation, route }) {
       !similarSkipRef.current.has(p.id) &&
       (p.media_type !== 'video' || p.thumbnail)
     );
-    if (!needs) return;
+    if (!needs) {
+      // 前のエラー表示などが残っていたら消す（計算中なら、終わった時に消える）
+      if (!similarRunningRef.current) setSimilarStatus(null);
+      return;
+    }
+    // 計算が終わるまでは全部の写真を表示する（進み具合が分かったら上書きされる）
+    setSimilarStatus(s => (s?.phase === 'checking' ? s : { phase: 'grouping' }));
     if (similarRunningRef.current) {
       similarPendingRef.current = true;
       return;
@@ -441,7 +465,7 @@ export default function AlbumDetailView({ navigation, route }) {
     similarStatus?.phase === 'grouping' ? '似た写真を探しています…' :
     similarStatus?.phase === 'unavailable' ? 'このアプリには似た写真の機能が入っていません' :
     similarStatus?.phase === 'error' ? '似た写真を探せませんでした' :
-    similarResult ? `${similarGroups.length}グループ` : '';
+    similarResult ? `${similarGroups.length}グループ ・ 似た写真なし ${similarRest.length}枚` : '';
 
   // Precompute cumulative y-offsets for each displayData row for calculation-based hit testing
   useEffect(() => {
@@ -580,6 +604,7 @@ export default function AlbumDetailView({ navigation, route }) {
       }
     },
     onPanResponderMove: (evt) => {
+      if (!dragActiveRef.current) return; // 途中で並びが変わって終わりにした時
       const { pageX, pageY } = evt.nativeEvent;
       lastPageXRef.current = pageX;
       lastPageYRef.current = pageY;
@@ -1047,22 +1072,25 @@ export default function AlbumDetailView({ navigation, route }) {
           ))}
         </View>
 
-        <View style={styles.similarRow}>
-          <TouchableOpacity
-            style={[styles.similarToggle, similarOn && styles.similarToggleOn]}
-            onPress={() => setSimilarOn(v => !v)}
-            activeOpacity={0.7}
-          >
-            <Ionicons name="copy-outline" size={14} color={similarOn ? '#111111' : '#EBEBF5'} />
-            <Text style={[styles.similarToggleText, similarOn && styles.similarToggleTextOn]}>似た写真</Text>
-          </TouchableOpacity>
-          {similarStatusText !== '' && (
-            <Text style={styles.similarStatus} numberOfLines={1}>{similarStatusText}</Text>
-          )}
-        </View>
+        {/* 直下に写真がないアルバム（サブアルバムだけなど）では出さない */}
+        {photos.length > 0 && (
+          <View style={styles.similarRow}>
+            <TouchableOpacity
+              style={[styles.similarToggle, similarOn && styles.similarToggleOn]}
+              onPress={() => setSimilarOn(v => !v)}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="copy-outline" size={14} color={similarOn ? '#111111' : '#EBEBF5'} />
+              <Text style={[styles.similarToggleText, similarOn && styles.similarToggleTextOn]}>似た写真</Text>
+            </TouchableOpacity>
+            {similarStatusText !== '' && (
+              <Text style={styles.similarStatus} numberOfLines={1}>{similarStatusText}</Text>
+            )}
+          </View>
+        )}
 
         {/* 開発用だけ：しきい値をその場で動かしてグループを作り直す */}
-        {__DEV__ && similarOn && (
+        {__DEV__ && similarOn && photos.length > 0 && (
           <View style={styles.devSlider}>
             <DevSlider
               label="[開発] しきい値"
@@ -1136,17 +1164,7 @@ export default function AlbumDetailView({ navigation, route }) {
               </View>
             );
           }}
-          ListEmptyComponent={similarOn ? (
-            <View style={styles.empty}>
-              <Text style={styles.emptyText}>
-                {similarStatus?.phase === 'unavailable' || similarStatus?.phase === 'error'
-                  ? similarStatusText
-                  : similarResult && !similarStatus
-                    ? '似た写真は見つかりませんでした'
-                    : '似た写真を探しています…'}
-              </Text>
-            </View>
-          ) : (
+          ListEmptyComponent={(
             <View style={styles.empty}>
               <Text style={styles.emptyText}>写真・動画がありません</Text>
               <Text style={styles.emptyHint}>+ をタップして追加</Text>
