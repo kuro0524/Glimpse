@@ -55,7 +55,7 @@
         "expo-image-picker",
         {
           "photosPermission": "写真や動画をGlimpseに取り込むため、また取り込み後に元の写真を削除したり、アルバムを写真アプリに書き出したりするために、フォトライブラリへのアクセスを使用します。",
-          "cameraPermission": false,
+          "cameraPermission": "カメラでの撮影は行いません。写真を選ぶ機能の部品に必要なため記載しています。",
           "microphonePermission": false
         }
       ],
