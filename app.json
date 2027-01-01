@@ -35,7 +35,7 @@
       [
         "expo-secure-store",
         {
-          "faceIDPermission": false
+          "faceIDPermission": "Face IDは使用しません。パスコードを保存する部品に必要なため記載しています。"
         }
       ],
       "expo-sqlite",
