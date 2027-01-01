@@ -12,11 +12,13 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import * as auth from '../utils/auth';
-import * as db from '../utils/db';
-import { discardWaiting } from '../utils/appLock';
+import { wipeEverything } from '../utils/wipe';
 
 const P = {
   LOADING: 'loading',
+  LOAD_FAILED: 'load_failed',
+  WIPING: 'wiping',
+  WIPE_FAILED: 'wipe_failed',
   WELCOME: 'welcome',
   SETUP: 'setup',
   CONFIRM: 'confirm',
@@ -45,7 +47,7 @@ const NUMPAD = [
   ['', '0', '⌫'],
 ];
 
-export default function LockView({ navigation, route, onAuthenticated }) {
+export default function LockView({ navigation, route, onAuthenticated, onWipeStart }) {
   const mode = route?.params?.mode;
   const [phase, setPhase] = useState(P.LOADING);
   const [input, setInput] = useState('');
@@ -58,12 +60,34 @@ export default function LockView({ navigation, route, onAuthenticated }) {
   const pending = useRef('');
   const shakeAnim = useRef(new Animated.Value(0)).current;
 
-  useEffect(() => {
-    (async () => {
+  // 全データを消去して、最初から始める。裏の画面は「消去しています」を出すのと同時に捨てる
+  async function wipeAll() {
+    onWipeStart?.();
+    setPhase(P.WIPING);
+    setInput('');
+    setRecoveryInput('');
+    setGeneratedKey('');
+    setStoredKeyDisplay('');
+    setHasRecoveryKey(false);
+    pending.current = '';
+    try {
+      await wipeEverything();
+      setPhase(P.WELCOME);
+    } catch (e) {
+      console.warn('[Wipe] 消去を終えられませんでした', e?.message ?? String(e));
+      setPhase(P.WIPE_FAILED);
+    }
+  }
+
+  const load = useCallback(async () => {
+    try {
       if (mode === 'changePasscode') {
         setPhase(P.VERIFY_CHANGE);
       } else if (mode === 'showRecoveryKey') {
         setPhase(P.VERIFY_CHANGE);
+      } else if (await auth.isWipePending()) {
+        // 前回、全データの消去の途中でアプリが終了した。残りを消し終えてから始める
+        await wipeAll();
       } else {
         const passcode = await auth.getPasscode();
         if (passcode) {
@@ -76,8 +100,13 @@ export default function LockView({ navigation, route, onAuthenticated }) {
           setPhase(P.WELCOME);
         }
       }
-    })();
+    } catch (e) {
+      console.warn('[Lock] 読み込めませんでした', e?.message ?? String(e));
+      setPhase(P.LOAD_FAILED);
+    }
   }, [mode]);
+
+  useEffect(() => { load(); }, [load]);
 
   const triggerShake = useCallback(() => {
     setInput('');
@@ -89,15 +118,6 @@ export default function LockView({ navigation, route, onAuthenticated }) {
       Animated.timing(shakeAnim, { toValue: 0, duration: 50, useNativeDriver: true }),
     ]).start();
   }, [shakeAnim]);
-
-  const doWipeAll = useCallback(async () => {
-    await auth.wipeAllData();
-    await db.wipeAllData();
-    discardWaiting();
-    setInput('');
-    setRecoveryInput('');
-    setPhase(P.WELCOME);
-  }, []);
 
   const copyKey = useCallback(async (key) => {
     await Clipboard.setStringAsync(key);
@@ -138,8 +158,8 @@ export default function LockView({ navigation, route, onAuthenticated }) {
           else navigation?.replace('AlbumList');
         } else {
           const count = await auth.incrementFailCount();
-          if (count >= 10) {
-            await doWipeAll();
+          if (count >= auth.MAX_FAILS) {
+            await wipeAll();
           } else {
             triggerShake();
           }
@@ -187,7 +207,7 @@ export default function LockView({ navigation, route, onAuthenticated }) {
         break;
       }
     }
-  }, [phase, mode, navigation, triggerShake, onAuthenticated, doWipeAll]);
+  }, [phase, mode, navigation, triggerShake, onAuthenticated, onWipeStart]);
 
   const handlePress = useCallback((digit) => {
     if (input.length >= 4) return;
@@ -220,8 +240,8 @@ export default function LockView({ navigation, route, onAuthenticated }) {
       return;
     }
     const count = await auth.incrementFailCount();
-    if (count >= 10) {
-      await doWipeAll();
+    if (count >= auth.MAX_FAILS) {
+      await wipeAll();
       return;
     }
     setRecoveryInput('');
@@ -233,6 +253,34 @@ export default function LockView({ navigation, route, onAuthenticated }) {
   }
 
   if (phase === P.LOADING) return null;
+
+  // ─── 全データの消去 ─────────────────────────────────────────────────────────
+  if (phase === P.WIPING) {
+    return (
+      <View style={styles.container}>
+        <Text style={styles.title}>Glimpse</Text>
+        <Text style={styles.subtitle}>データを消去しています…</Text>
+      </View>
+    );
+  }
+
+  if (phase === P.WIPE_FAILED || phase === P.LOAD_FAILED) {
+    return (
+      <View style={styles.container}>
+        <Text style={styles.title}>Glimpse</Text>
+        <Text style={styles.subtitle}>
+          {phase === P.WIPE_FAILED ? 'データの消去を終えられませんでした' : '読み込めませんでした'}
+        </Text>
+        <TouchableOpacity
+          style={styles.primaryBtn}
+          onPress={phase === P.WIPE_FAILED ? wipeAll : load}
+          activeOpacity={0.8}
+        >
+          <Text style={styles.primaryBtnText}>もう一度試す</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   // ─── WELCOME ───────────────────────────────────────────────────────────────
   if (phase === P.WELCOME) {

@@ -203,6 +203,7 @@ export default function AlbumListView({ navigation }) {
   }
 
   async function doImport(fileUri) {
+    const wipeEpoch = db.getWipeEpoch();
     setImportProgress({ visible: true, current: 0, total: 0 });
     try {
       const result = await albumExport.importAlbumFromZip(
@@ -210,6 +211,7 @@ export default function AlbumListView({ navigation }) {
         (current, total) => setImportProgress({ visible: true, current, total })
       );
       setImportProgress({ visible: false, current: 0, total: 0 });
+      if (db.getWipeEpoch() !== wipeEpoch) return; // 消去の後に、前のデータの通知を出さない
       showAlert(
         result.missingCount > 0 ? '一部をインポートできませんでした' : 'インポート完了',
         `「${result.albumName}」を${result.photoCount}件の写真・動画でインポートしました。` +
@@ -219,6 +221,7 @@ export default function AlbumListView({ navigation }) {
       setRefreshKey(k => k + 1);
     } catch (e) {
       setImportProgress({ visible: false, current: 0, total: 0 });
+      if (db.getWipeEpoch() !== wipeEpoch) return;
       if (e.message === 'CORRUPT_FILE') {
         showAlert('ファイルが無効です', '有効なGlimpse ZIPファイルを選択してください。');
       } else {

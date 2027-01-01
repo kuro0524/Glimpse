@@ -38,15 +38,18 @@ async function uniqueAlbumName(name) {
 
 // mode: 'cameraRoll' | 'album'
 async function exportAlbumToPhotos(albumId, albumName, mode, onProgress) {
+  const wipeEpoch = db.getWipeEpoch(); // 途中で全データが消去されたら中止する
   const files = await collectItems(albumId);
   if (files.length === 0) return { count: 0 };
 
   const assets = [];
   for (let i = 0; i < files.length; i++) {
+    db.assertNotWiped(wipeEpoch);
     assets.push(await MediaLibrary.createAssetAsync(toFileUri(files[i])));
     onProgress?.(i + 1, files.length);
   }
 
+  db.assertNotWiped(wipeEpoch);
   let photosAlbumName = null;
   if (mode === 'album') {
     photosAlbumName = await uniqueAlbumName(albumName);
@@ -69,6 +72,7 @@ async function ensurePermission(mode) {
 // setProgress({ visible, current, total }) で進捗表示を出す。
 export function promptExportToPhotos(album, setProgress) {
   const run = async (mode) => {
+    const wipeEpoch = db.getWipeEpoch();
     if (!(await ensurePermission(mode))) {
       showAlert(
         'アクセス許可が必要',
@@ -83,6 +87,7 @@ export function promptExportToPhotos(album, setProgress) {
       const result = await exportAlbumToPhotos(album.id, album.name, mode,
         (current, total) => setProgress({ visible: true, current, total }));
       setProgress({ visible: false, current: 0, total: 0 });
+      if (db.getWipeEpoch() !== wipeEpoch) return; // 消去の後に、前のアルバムの名前を出さない
       if (result.count === 0) {
         showAlert('書き出す項目がありません', `「${album.name}」には写真・動画がありません。`);
       } else if (mode === 'album') {
@@ -92,6 +97,7 @@ export function promptExportToPhotos(album, setProgress) {
       }
     } catch (e) {
       setProgress({ visible: false, current: 0, total: 0 });
+      if (db.getWipeEpoch() !== wipeEpoch) return;
       showAlert('エラー', `書き出しに失敗しました。\n${e?.message ?? String(e)}`);
     }
   };

@@ -22,6 +22,8 @@ let state = {
 // 直前の状態だけを見ると background → inactive → active の順で来た時にロックが漏れる
 let wasInBackground = false;
 let receivedEvent = false;
+// 認証が済み、ロック画面を外すのを待っている間か
+let unlocking = false;
 let progressCount = 0;
 
 const listeners = new Set();
@@ -50,7 +52,9 @@ function handleAppStateChange(next) {
     }
   } else if (next === 'background') {
     wasInBackground = true;
-    setState({ phase: next, locked: true });
+    // 外す直前に離れたら取りやめる。入力済みのロック画面は外し、戻った時に新しく出す
+    setState({ phase: next, locked: true, ...(unlocking ? { lockScreenVisible: false } : null) });
+    unlocking = false;
   } else {
     setState({ phase: next });
   }
@@ -58,13 +62,23 @@ function handleAppStateChange(next) {
 
 AppState.addEventListener('change', handleAppStateChange);
 
-export function unlock() {
+// ロックの解除は2段階で行う。beginUnlock() の後、裏の画面を切り替え終えてから finishUnlock() を呼ぶ。
+// どちらも、解除できない時は false を返す
+export function beginUnlock() {
+  if (unlocking) return false;
   if (wasInBackground) {
     // 認証の確認中に background に入っていたら解除しない。
     // 入力済みのロック画面は外しておき、戻った時に新しいロック画面を出す
     setState({ lockScreenVisible: false });
     return false;
   }
+  unlocking = true;
+  return true;
+}
+
+export function finishUnlock() {
+  if (!unlocking) return false;
+  unlocking = false;
   setState({
     locked: false,
     lockScreenVisible: false,

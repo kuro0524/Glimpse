@@ -34,6 +34,7 @@ async function collectAlbumsRecursive(albumId, visitedIds, depth) {
 // onReadyToShare() called just before the share sheet opens — use it to close the progress modal.
 // 戻り値: { photoCount: ZIPに入れた写真・動画の数, missingCount: ファイルがなくて入れられなかった数 }
 export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare) {
+  const wipeEpoch = db.getWipeEpoch(); // 途中で全データが消去されたら中止する
   const available = await Sharing.isAvailableAsync();
   console.log('[Export] Sharing.isAvailableAsync():', available);
   if (!available) throw new Error('このデバイスでは共有機能が利用できません');
@@ -76,6 +77,7 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
       const photosMeta = [];
 
       for (const photo of photos) {
+        db.assertNotWiped(wipeEpoch);
         const mainFn = photo.uri.split('/').pop();
         let exportFn = null;
         let exportThumbFn = null;
@@ -143,6 +145,7 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
       throw new Error(`${missingCount}件の写真・動画のファイルが見つかりません`);
     }
 
+    db.assertNotWiped(wipeEpoch);
     const manifest = { version: EXPORT_VERSION, rootAlbumId: albumId, albums: manifestAlbums };
     await FileSystem.writeAsStringAsync(
       `${stagingDir}/manifest.json`,
@@ -157,13 +160,16 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
     if (!zipInfo.exists || zipInfo.size === 0) throw new Error('ZIPファイルの生成に失敗しました');
     try { await FileSystem.deleteAsync(stagingDir, { idempotent: true }); } catch (_) {}
 
+    db.assertNotWiped(wipeEpoch);
     if (onReadyToShare) onReadyToShare();
     // iOS では Modal の dismiss アニメーション（約300ms）が完了する前に
     // UIActivityViewController を present しようとすると黙って無視される。
     // 500ms 待ってから shareAsync を呼ぶことで確実に共有シートを表示させる。
     await new Promise(r => setTimeout(r, 500));
     // 共有シートはロック画面より手前に出るので、ロック中なら解除されるまで待つ
+    db.assertNotWiped(wipeEpoch);
     if (!(await waitUntilUnlocked())) return null;
+    db.assertNotWiped(wipeEpoch);
     console.log('[Export] calling shareAsync:', outputZip);
     await Sharing.shareAsync(outputZip, {
       mimeType: 'application/zip',
@@ -184,13 +190,13 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
 // Returns { albumId, albumName, photoCount, missingCount }.
 // photoCount は実際に保存できた数、missingCount はZIPに中身がなくて保存できなかった数
 export async function importAlbumFromZip(fileUri, onProgress) {
+  const wipeEpoch = db.getWipeEpoch(); // 途中で全データが消去されたら、続きを入れない
   await clearLeftoverTempFiles();
   const ts = Date.now();
   const tempDir = `${FileSystem.cacheDirectory}glimpse_import_${ts}/`;
   let rootNewAlbumId = null;
   const createdAlbumIds = [];
   const createdFiles = []; // 写真のフォルダに作ったファイル名（失敗した時に消す）
-  const wipeEpoch = db.getWipeEpoch();
 
   try {
     await FileSystem.makeDirectoryAsync(tempDir, { intermediates: true });
@@ -223,7 +229,6 @@ export async function importAlbumFromZip(fileUri, onProgress) {
       throw new Error('CORRUPT_FILE');
     }
 
-    const photosDir = db.getPhotosDir();
     const dbConn = await db.getDB();
     const rootAlbumId = manifest.rootAlbumId ?? manifest.albums[0].id;
     const totalPhotos = manifest.albums.reduce((s, a) => s + (a.photos?.length ?? 0), 0);
@@ -238,11 +243,11 @@ export async function importAlbumFromZip(fileUri, onProgress) {
         ? idMap.get(albumData.parent_id)
         : null;
 
-      // 取り込みの間に全データが消去されたら、続きを入れない
-      if (db.getWipeEpoch() !== wipeEpoch) throw new Error('データが消去されたため中止しました');
+      db.assertNotWiped(wipeEpoch);
       const newAlbumId = await db.createAlbum(albumData.name, newParentId);
       idMap.set(albumData.id, newAlbumId);
       createdAlbumIds.push(newAlbumId);
+      db.assertNotWiped(wipeEpoch);
       if (albumData.id === rootAlbumId) rootNewAlbumId = newAlbumId;
 
       for (const photoMeta of (albumData.photos ?? [])) {
@@ -256,7 +261,7 @@ export async function importAlbumFromZip(fileUri, onProgress) {
           const srcInfo = await FileSystem.getInfoAsync(src);
           if (srcInfo.exists) {
             createdFiles.push(candidate); // 途中までのコピーも消せるよう、先に覚える
-            await FileSystem.copyAsync({ from: src, to: `${photosDir}${candidate}` });
+            await db.copyIntoPhotos(src, candidate, wipeEpoch);
             newFilename = candidate;
           }
         }
@@ -269,7 +274,7 @@ export async function importAlbumFromZip(fileUri, onProgress) {
           const tInfo = await FileSystem.getInfoAsync(tSrc);
           if (tInfo.exists) {
             createdFiles.push(tCandidate);
-            await FileSystem.copyAsync({ from: tSrc, to: `${photosDir}${tCandidate}` });
+            await db.copyIntoPhotos(tSrc, tCandidate, wipeEpoch);
             newThumb = tCandidate;
           }
         }
@@ -278,19 +283,19 @@ export async function importAlbumFromZip(fileUri, onProgress) {
           const row = await dbConn.getFirstAsync(
             `SELECT MAX(sort_order) AS m FROM photos WHERE album_id = ?`, [newAlbumId]
           );
-          await dbConn.runAsync(
-            `INSERT INTO photos
-             (id, album_id, uri, thumbnail, width, height, taken_at, added_at, sort_order, is_favorite, media_type, duration)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [newId, newAlbumId, newFilename, newThumb,
-             photoMeta.width ?? null, photoMeta.height ?? null,
-             photoMeta.taken_at ?? null,
-             photoMeta.added_at ?? Math.floor(Date.now() / 1000),
-             (row?.m ?? -1) + 1,
-             photoMeta.is_favorite ?? 0,
-             photoMeta.media_type ?? 'photo',
-             photoMeta.duration ?? null]
-          );
+          await db.insertPhotoRow(newAlbumId, {
+            id: newId,
+            uri: newFilename,
+            thumbnail: newThumb,
+            width: photoMeta.width ?? null,
+            height: photoMeta.height ?? null,
+            taken_at: photoMeta.taken_at ?? null,
+            added_at: photoMeta.added_at ?? Math.floor(Date.now() / 1000),
+            sort_order: (row?.m ?? -1) + 1,
+            is_favorite: photoMeta.is_favorite ?? 0,
+            media_type: photoMeta.media_type ?? 'photo',
+            duration: photoMeta.duration ?? null,
+          });
           savedPhotos++;
         }
 
@@ -299,6 +304,7 @@ export async function importAlbumFromZip(fileUri, onProgress) {
       }
     }
 
+    db.assertNotWiped(wipeEpoch);
     const rootAlbumMeta = manifest.albums.find(a => a.id === rootAlbumId) ?? manifest.albums[0];
     return {
       albumId: rootNewAlbumId ?? idMap.values().next().value,

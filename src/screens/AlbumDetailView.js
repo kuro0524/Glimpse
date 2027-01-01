@@ -1033,6 +1033,8 @@ export default function AlbumDetailView({ navigation, route }) {
   }
 
   async function pickAndImport() {
+    const wipeEpoch = db.getWipeEpoch(); // 途中で全データが消去されたら、続きを入れず、通知も出さない
+    const isWiped = () => db.getWipeEpoch() !== wipeEpoch;
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images', 'videos'],
       allowsMultipleSelection: true,
@@ -1041,7 +1043,7 @@ export default function AlbumDetailView({ navigation, route }) {
       preferredAssetRepresentationMode:
         ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
     });
-    if (result.canceled) return;
+    if (result.canceled || isWiped()) return;
 
     const assets = result.assets;
     // 取り込みに成功した写真の元写真ID（写真アプリ側）
@@ -1069,20 +1071,20 @@ export default function AlbumDetailView({ navigation, route }) {
           duration: asset.duration ?? null,
           takenAt,
           thumbnailUri,
-        });
+        }, wipeEpoch);
         if (asset.assetId) importedAssetIds.push(asset.assetId);
         setImportProgress({ visible: true, current: i + 1, total: assets.length });
       }
       importSucceeded = true;
       await loadData();
     } catch (e) {
-      showAlert('エラー', `インポートに失敗しました。\n${e?.message ?? String(e)}`);
+      if (!isWiped()) showAlert('エラー', `インポートに失敗しました。\n${e?.message ?? String(e)}`);
     } finally {
       setImportProgress({ visible: false, current: 0, total: 0 });
     }
 
     // すべて取り込めたときだけ、元写真の削除を案内する
-    if (importSucceeded) askDeleteOriginals(assets.length, importedAssetIds);
+    if (importSucceeded && !isWiped()) askDeleteOriginals(assets.length, importedAssetIds);
   }
 
   function askDeleteOriginals(importedCount, assetIds) {
@@ -1136,6 +1138,7 @@ export default function AlbumDetailView({ navigation, route }) {
   async function runExport() {
     if (isExportingRef.current) return;
     isExportingRef.current = true;
+    const wipeEpoch = db.getWipeEpoch();
     setExportProgress({ visible: true, current: 0, total: 0 });
     try {
       const result = await albumExport.exportAlbum(
@@ -1144,13 +1147,14 @@ export default function AlbumDetailView({ navigation, route }) {
         (current, total) => setExportProgress({ visible: true, current, total }),
         () => setExportProgress({ visible: false, current: 0, total: 0 })
       );
-      if (result?.missingCount > 0) {
+      if (result?.missingCount > 0 && db.getWipeEpoch() === wipeEpoch) {
         showAlert(
           '一部を書き出せませんでした',
           `ZIPに入れたのは${result.photoCount}件です。${result.missingCount}件は、写真・動画のファイルが見つからないため入っていません。`
         );
       }
     } catch (e) {
+      if (db.getWipeEpoch() !== wipeEpoch) return; // 消去の後に、前のデータの通知を出さない
       console.error('[Export] handleExport error:', e);
       showAlert('エラー', `エクスポートに失敗しました。\n${e?.message ?? String(e)}`);
     } finally {

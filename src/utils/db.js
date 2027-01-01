@@ -7,6 +7,8 @@ let _db = null;
 let _dbPromise = null;
 let _purgePromise = null;
 const PHOTOS_DIR_NAME = 'glimpse_photos/';
+// 全データの消去で、写真のフォルダを切り離す時の名前（後ろに時刻が付く）。中身は消すだけで、使うことはない
+const WIPED_DIR_PREFIX = 'glimpse_wiped_';
 export const TRASH_RETENTION_DAYS = 7;
 export const ORPHAN_ALBUM_ID = 'alb_orphan_restored';
 const ORPHAN_ALBUM_NAME = '未分類';
@@ -416,33 +418,80 @@ export async function getDeletedPhotos() {
   return rows.map(resolveRow);
 }
 
-export async function importMedia(albumId, sourceUri, meta = {}) {
+// 写真のフォルダへのコピー。全データの消去と重なったら、コピーを残さない。
+// epoch には、取り込みを始める前の getWipeEpoch() を渡す
+const copying = new Set();
+export async function copyIntoPhotos(from, filename, epoch) {
+  assertNotWiped(epoch);
+  const copy = (async () => {
+    try {
+      await FileSystem.copyAsync({ from, to: resolveUri(filename) });
+      assertNotWiped(epoch);
+    } catch (e) {
+      // 途中までのファイルも残さない
+      try { await FileSystem.deleteAsync(resolveUri(filename), { idempotent: true }); } catch (_) {}
+      throw e;
+    }
+  })();
+  copying.add(copy);
+  try {
+    await copy;
+  } finally {
+    copying.delete(copy);
+  }
+}
+
+// 写真の行を入れる。アルバムがなくなっていたら（全データの消去など）入れずに例外にする。
+// 確認と書き込みを1つの文で行うので、間に消去が入ることはない
+export async function insertPhotoRow(albumId, columns) {
+  const db = await getDB();
+  const names = Object.keys(columns);
+  const result = await db.runAsync(
+    `INSERT INTO photos (album_id, ${names.join(', ')})
+     SELECT ?, ${names.map(() => '?').join(', ')} WHERE EXISTS (SELECT 1 FROM albums WHERE id = ?)`,
+    [albumId, ...Object.values(columns), albumId]
+  );
+  if (result.changes === 0) throw new Error('取り込み先のアルバムがありません');
+}
+
+export async function importMedia(albumId, sourceUri, meta = {}, epoch = wipeEpoch) {
   const db = await getDB();
   const id = `med_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   const srcPath = sourceUri.split('?')[0];
   const srcExt = srcPath.split('.').pop()?.toLowerCase() || (meta.mediaType === 'video' ? 'mp4' : 'jpg');
   const filename = `${id}.${srcExt}`;
-  await FileSystem.copyAsync({ from: sourceUri, to: resolveUri(filename) });
-
   let thumbFilename = null;
-  if (meta.thumbnailUri) {
-    const tSrcPath = meta.thumbnailUri.split('?')[0];
-    const tExt = tSrcPath.split('.').pop()?.toLowerCase() || 'jpg';
-    thumbFilename = `${id}_thumb.${tExt}`;
-    await FileSystem.copyAsync({ from: meta.thumbnailUri, to: resolveUri(thumbFilename) });
-  }
+  await copyIntoPhotos(sourceUri, filename, epoch);
+  try {
+    if (meta.thumbnailUri) {
+      const tSrcPath = meta.thumbnailUri.split('?')[0];
+      const tExt = tSrcPath.split('.').pop()?.toLowerCase() || 'jpg';
+      thumbFilename = `${id}_thumb.${tExt}`;
+      await copyIntoPhotos(meta.thumbnailUri, thumbFilename, epoch);
+    }
 
-  const row = await db.getFirstAsync(
-    `SELECT MAX(sort_order) AS m FROM photos WHERE album_id = ?`, [albumId]
-  );
-  await db.runAsync(
-    `INSERT INTO photos (id, album_id, uri, thumbnail, width, height, taken_at, added_at, sort_order, media_type, duration)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, albumId, filename, thumbFilename, meta.width ?? null, meta.height ?? null,
-     meta.takenAt ?? null, meta.addedAt ?? Math.floor(Date.now() / 1000),
-     (row?.m ?? -1) + 1, meta.mediaType ?? 'photo', meta.duration ?? null]
-  );
+    const row = await db.getFirstAsync(
+      `SELECT MAX(sort_order) AS m FROM photos WHERE album_id = ?`, [albumId]
+    );
+    await insertPhotoRow(albumId, {
+      id,
+      uri: filename,
+      thumbnail: thumbFilename,
+      width: meta.width ?? null,
+      height: meta.height ?? null,
+      taken_at: meta.takenAt ?? null,
+      added_at: meta.addedAt ?? Math.floor(Date.now() / 1000),
+      sort_order: (row?.m ?? -1) + 1,
+      media_type: meta.mediaType ?? 'photo',
+      duration: meta.duration ?? null,
+    });
+  } catch (e) {
+    for (const name of [filename, thumbFilename].filter(Boolean)) {
+      try { await FileSystem.deleteAsync(resolveUri(name), { idempotent: true }); } catch (_) {}
+    }
+    throw e;
+  }
   return { id, uri: resolveUri(filename) };
 }
 
@@ -559,11 +608,13 @@ export async function getPhotosMissingFeature(albumId, revision) {
     }));
 }
 
+// 計算している間に写真がなくなっていたら（全データの消去など）、何も残さない
 export async function saveFeaturePrint(photoId, revision, source, data) {
   const db = await getDB();
   await db.runAsync(
-    `INSERT OR REPLACE INTO photo_features (photo_id, revision, source, data, created_at) VALUES (?, ?, ?, ?, ?)`,
-    [photoId, revision, source, data, Math.floor(Date.now() / 1000)]
+    `INSERT OR REPLACE INTO photo_features (photo_id, revision, source, data, created_at)
+     SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM photos WHERE id = ?)`,
+    [photoId, revision, source, data, Math.floor(Date.now() / 1000), photoId]
   );
 }
 
@@ -894,24 +945,92 @@ export async function movePhotos(ids, targetAlbumId) {
   await runAtomic(db, moveStatements(ids, targetAlbumId));
 }
 
-// ─── Wipe ──────────────────────────────────────────────────────────
+// ─── 全データの消去 ───────────────────────────────────────────────────────────
+// 呼び出しは utils/wipe.js から（途中で終わった時の続きも、そこで扱う）
 
-// 全データを消去した回数。長くかかる処理が、消去の後に続きを書き込まないために使う
+// 消去を始めた回数。長くかかる処理が、消去の後に続きを書き込まないために使う
 let wipeEpoch = 0;
 export const getWipeEpoch = () => wipeEpoch;
 
+// epoch を控えた後に全データが消去されていたら、処理を止める
+export function assertNotWiped(epoch) {
+  if (epoch !== wipeEpoch) throw new Error('データが消去されたため中止しました');
+}
+
+const DELETE_ALL_ROWS = ['DELETE FROM photos', 'DELETE FROM albums', 'DELETE FROM photo_features', ...DELETE_FACE_DATA];
+
+async function listDir(path) {
+  const info = await FileSystem.getInfoAsync(path);
+  return info.exists ? FileSystem.readDirectoryAsync(path) : [];
+}
+
+// 切り離した写真のフォルダを消す。消えたことを確かめ、残っていればもう一度消す。
+// 起動のたびにも呼び、前回消し切れなかったものを消す。今の写真のフォルダには触れない。
+// 戻り値: 全部消えたか
+export async function removeWipedPhotos() {
+  const root = FileSystem.documentDirectory;
+  const find = async () => (await FileSystem.readDirectoryAsync(root)).filter(name => /^glimpse_wiped_\d+$/.test(name));
+  let names = await find();
+  for (let i = 0; i < 2 && names.length > 0; i++) {
+    for (const name of names) {
+      try {
+        await FileSystem.deleteAsync(`${root}${name}`, { idempotent: true });
+      } catch (e) {
+        console.warn('[Wipe] 写真のフォルダを消せませんでした', e?.message ?? String(e));
+      }
+    }
+    names = await find();
+  }
+  return names.length === 0;
+}
+
+// 写真のフォルダを空にする。先にフォルダごと名前を変えて切り離すので、消し切れずに残っても、
+// 新しく取り込んだ写真と混ざらない（残りは次の起動時に removeWipedPhotos が消す）
+async function discardPhotosDir() {
+  const dir = photosDir();
+  if ((await listDir(dir)).length > 0) {
+    try {
+      await FileSystem.moveAsync({ from: dir, to: `${FileSystem.documentDirectory}${WIPED_DIR_PREFIX}${Date.now()}` });
+    } catch (e) {
+      console.warn('[Wipe] 写真のフォルダを切り離せませんでした', e?.message ?? String(e));
+    }
+  }
+  await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+  // 切り離せなかった時は、中身を1つずつ消す
+  let names = await listDir(dir);
+  for (let i = 0; i < 2 && names.length > 0; i++) {
+    for (const name of names) {
+      try { await FileSystem.deleteAsync(`${dir}${name}`, { idempotent: true }); } catch (_) {}
+    }
+    names = await listDir(dir);
+  }
+  if (names.length > 0) throw new Error(`${names.length}個のファイルを消せませんでした`);
+}
+
+// 途中で失敗しても、消せるものはすべて消してから例外にする
 export async function wipeAllData() {
-  const db = await getDB();
   wipeEpoch++;
   faceDataEpoch++;
-  await runAtomic(db, [
-    'DELETE FROM photos', 'DELETE FROM albums', 'DELETE FROM photo_features', ...DELETE_FACE_DATA,
-  ]);
-  await flushDeleted(db);
-  const dir = photosDir();
-  try { await FileSystem.deleteAsync(dir, { idempotent: true }); } catch (_) {}
-  await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+  let failure = null;
+  const attempt = async step => {
+    try { await step(); } catch (e) { failure = failure ?? e; }
+  };
+  const deleteRows = async () => {
+    const db = await getDB();
+    await runAtomic(db, DELETE_ALL_ROWS);
+    await flushDeleted(db);
+  };
+
+  await attempt(deleteRows);
+  // 取り込み中のコピーは、消去に気づいて自分で消えるので、それを待つ（終わらなくても5秒で先に進む）
+  if (copying.size > 0) {
+    await Promise.race([Promise.allSettled([...copying]), new Promise(resolve => setTimeout(resolve, 5000))]);
+  }
+  await attempt(discardPhotosDir);
+  try { await removeWipedPhotos(); } catch (_) {} // 残っても、次の起動時に消す
   try { await clearAllTempFiles(); } catch (_) {} // 取り込み・書き出しの途中のコピーも残さない
+  await attempt(deleteRows); // 消している間に、ほかの処理が書き込んだもの
+  if (failure) throw failure;
   // フォルダを作り直したので、除外の設定も付け直す
   try { await applyBackupExclusion(); } catch (_) {}
 }

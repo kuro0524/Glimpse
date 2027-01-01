@@ -1,6 +1,6 @@
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
-import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
+import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
@@ -16,13 +16,18 @@ import TrashView from './src/screens/TrashView';
 import LicenseView from './src/screens/LicenseView';
 import * as db from './src/utils/db';
 import { clearLeftoverTempFiles } from './src/utils/tempFiles';
-import { isProgressRunning, unlock, useAppLock } from './src/utils/appLock';
+import { beginUnlock, finishUnlock, isProgressRunning, useAppLock } from './src/utils/appLock';
 import * as PrivacyGuard from './modules/privacy-guard';
 
 const Stack = createNativeStackNavigator();
 
+// 解除するまでロック画面の裏に置く、何もない画面
+const StartView = () => null;
+
 export default function App() {
-  const navigationRef = useNavigationContainerRef();
+  // 裏の画面。id が変わるたびに、すべての画面を破棄して作り直す（切り替えの動きも出ない）。
+  // home が true なら、アルバム一覧から始める
+  const [screens, setScreens] = useState({ id: 0, home: false });
   const { phase, locked, lockScreenVisible, activeCount } = useAppLock();
 
   // Silent, best-effort trash cleanup. Fire-and-forget so it never delays the
@@ -30,6 +35,7 @@ export default function App() {
   useEffect(() => {
     db.purgeExpiredTrash().catch(() => {});
     clearLeftoverTempFiles().catch(() => {});
+    db.removeWipedPhotos().catch(() => {}); // 前回の全データの消去で、消し切れなかった写真
   }, []);
 
   const prevPhase = useRef(phase);
@@ -68,21 +74,37 @@ export default function App() {
   }, [phase, activeCount]);
 
   function handleAuthenticated({ canResume = false } = {}) {
-    if (!unlock()) return;
+    if (!beginUnlock()) return;
     // 取り込みなどの処理中なら元の画面のままにする（ホームに戻すと進み具合の表示が消える）
-    if (canResume && isProgressRunning()) return;
-    if (navigationRef.isReady()) {
-      navigationRef.reset({ index: 0, routes: [{ name: 'AlbumList' }] });
+    if (canResume && isProgressRunning()) {
+      finishUnlock();
+      return;
     }
+    // 先にロック画面の裏でアルバム一覧に切り替える。ロック画面は下の useEffect で外す
+    setScreens(s => ({ id: s.id + 1, home: true }));
+  }
+
+  // 前の画面が一瞬でも見えないよう、切り替えた画面が反映されてからロック画面を外す（2フレーム待つ）
+  useEffect(() => {
+    if (!screens.home) return;
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => finishUnlock());
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [screens]);
+
+  // 全データの消去を始める時に、アルバムや写真を出していた画面をすべて捨てる
+  function handleWipeStart() {
+    setScreens(s => ({ id: s.id + 1, home: false }));
   }
 
   return (
     <SafeAreaProvider>
       <GestureHandlerRootView style={{ flex: 1 }}>
-        <NavigationContainer ref={navigationRef}>
+        <NavigationContainer key={screens.id}>
           <StatusBar style="light" />
           <Stack.Navigator
-            initialRouteName="Lock"
+            initialRouteName={screens.home ? 'AlbumList' : 'Start'}
             screenOptions={{
               headerStyle: { backgroundColor: '#1C1C1E' },
               headerTintColor: '#EBEBF5',
@@ -91,6 +113,7 @@ export default function App() {
               animation: 'fade',
             }}
           >
+            <Stack.Screen name="Start" component={StartView} options={{ headerShown: false }} />
             <Stack.Screen name="Lock" component={LockView} options={{ headerShown: false }} />
             <Stack.Screen name="AlbumList" component={AlbumListView} options={{ title: 'アルバム', headerBackVisible: false }} />
             <Stack.Screen name="AlbumDetail" component={AlbumDetailView} options={{ title: 'アルバム' }} />
@@ -109,6 +132,7 @@ export default function App() {
           <View style={styles.overlay}>
             <LockView
               onAuthenticated={handleAuthenticated}
+              onWipeStart={handleWipeStart}
               route={{}}
               navigation={null}
             />
