@@ -14,7 +14,7 @@ export const getPasscode = () => SecureStore.getItemAsync(K.PASSCODE);
 export const setPasscode = (code) => SecureStore.setItemAsync(K.PASSCODE, code);
 
 export const getRecoveryKey = () => SecureStore.getItemAsync(K.RECOVERY_KEY);
-export const setRecoveryKey = (key) => SecureStore.setItemAsync(K.RECOVERY_KEY, key);
+const setRecoveryKey = (key) => SecureStore.setItemAsync(K.RECOVERY_KEY, key);
 
 export async function generateRecoveryKey() {
   const bytes = await Crypto.getRandomBytesAsync(12);

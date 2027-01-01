@@ -1,4 +1,4 @@
-import { useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react';
+import { useRef, useEffect } from 'react';
 import { View, StyleSheet } from 'react-native';
 import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
@@ -13,7 +13,6 @@ import AlbumDetailView from './src/screens/AlbumDetailView';
 import PhotoViewerView from './src/screens/PhotoViewerView';
 import SettingsView from './src/screens/SettingsView';
 import FakeView from './src/screens/FakeView';
-import BackupRestoreView from './src/screens/BackupRestoreView';
 import TrashView from './src/screens/TrashView';
 import LicenseView from './src/screens/LicenseView';
 import * as db from './src/utils/db';
@@ -25,9 +24,7 @@ const Stack = createNativeStackNavigator();
 
 export default function App() {
   const navigationRef = useNavigationContainerRef();
-  const { phase, locked, lockScreenVisible, lockCount, activeCount } = useAppLock();
-  // 'lock' | 'restore'
-  const [lockOverlayContent, setLockOverlayContent] = useState('lock');
+  const { phase, locked, lockScreenVisible, activeCount } = useAppLock();
 
   // Silent, best-effort trash cleanup. Fire-and-forget so it never delays the
   // launch sequence or foreground resume — errors are swallowed intentionally.
@@ -43,11 +40,6 @@ export default function App() {
     }
     prevPhase.current = phase;
   }, [phase]);
-
-  // 離れて戻った時は、復元画面を開いていてもロック画面に戻す
-  useLayoutEffect(() => {
-    if (lockCount > 0) setLockOverlayContent('lock');
-  }, [lockCount]);
 
   // 起動画面は通常は自動で外れるが、アプリが動いたまま読み込み直すと（開発用アプリで QR コードから開いた時など）、
   // 古い方の後始末が新しい画面の監視まで消してしまい、残ることがある。そのため自分でも外す。
@@ -78,19 +70,12 @@ export default function App() {
 
   function handleAuthenticated({ canResume = false } = {}) {
     if (!unlock()) return;
-    setLockOverlayContent('lock');
     // 取り込みなどの処理中なら元の画面のままにする（ホームに戻すと進み具合の表示が消える）
     if (canResume && isProgressRunning()) return;
     if (navigationRef.isReady()) {
       navigationRef.reset({ index: 0, routes: [{ name: 'AlbumList' }] });
     }
   }
-
-  const handleRestoreComplete = useCallback(() => {
-    // After restore, recovery key is in SecureStore but no passcode.
-    // LockView will detect this and show SETUP phase.
-    setLockOverlayContent('lock');
-  }, []);
 
   return (
     <SafeAreaProvider>
@@ -115,11 +100,6 @@ export default function App() {
             <Stack.Screen name="License" component={LicenseView} options={{ title: 'ライセンス' }} />
             <Stack.Screen name="Trash" component={TrashView} options={{ title: '削除済み' }} />
             <Stack.Screen name="Fake" component={FakeView} options={{ headerShown: false, gestureEnabled: false }} />
-            <Stack.Screen
-              name="BackupRestore"
-              component={BackupRestoreView}
-              options={{ headerShown: false }}
-            />
           </Stack.Navigator>
         </NavigationContainer>
 
@@ -129,22 +109,11 @@ export default function App() {
         {/* Lock overlay */}
         {lockScreenVisible && (
           <View style={styles.overlay}>
-            {lockOverlayContent === 'restore' ? (
-              <BackupRestoreView
-                mode="restore"
-                onRestoreComplete={handleRestoreComplete}
-                onGoBack={() => setLockOverlayContent('lock')}
-                navigation={null}
-                route={null}
-              />
-            ) : (
-              <LockView
-                onAuthenticated={handleAuthenticated}
-                onNavigateRestore={() => setLockOverlayContent('restore')}
-                route={{}}
-                navigation={null}
-              />
-            )}
+            <LockView
+              onAuthenticated={handleAuthenticated}
+              route={{}}
+              navigation={null}
+            />
           </View>
         )}
       </GestureHandlerRootView>

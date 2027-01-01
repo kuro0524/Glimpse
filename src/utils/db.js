@@ -290,11 +290,6 @@ export async function getAllAlbums() {
   return db.getAllAsync(`SELECT * FROM albums ORDER BY sort_order ASC, name ASC`);
 }
 
-export async function getAllAlbumsRaw() {
-  const db = await getDB();
-  return db.getAllAsync(`SELECT * FROM albums ORDER BY sort_order ASC`);
-}
-
 export async function createAlbum(name, parentId = null) {
   const db = await getDB();
   const id = `alb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -423,11 +418,6 @@ export async function getDeletedPhotos() {
     `SELECT * FROM photos WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC`
   );
   return rows.map(resolveRow);
-}
-
-export async function getAllPhotosRaw() {
-  const db = await getDB();
-  return db.getAllAsync(`SELECT * FROM photos`);
 }
 
 export async function importMedia(albumId, sourceUri, meta = {}) {
@@ -627,7 +617,7 @@ export async function getAlbumFeaturePrintsPage(albumId, revision, limit, offset
 }
 
 // ─── Faces（人物ごとの検出） ───────────────────────────────────────────────────
-// 顔のデータは、バックアップZIPや書き出しには入れない
+// 顔のデータは、ZIPなどの書き出しには入れない
 
 // 顔を調べる画像（動画はサムネイル）
 function faceImageUri(row) {
@@ -955,7 +945,7 @@ export async function copyPhotos(ids, targetAlbumId) {
   }
 }
 
-// ─── Wipe / Restore ──────────────────────────────────────────────────────────
+// ─── Wipe ──────────────────────────────────────────────────────────
 
 // 全データを消去した回数。長くかかる処理が、消去の後に続きを書き込まないために使う
 let wipeEpoch = 0;
@@ -973,37 +963,6 @@ export async function wipeAllData() {
   try { await FileSystem.deleteAsync(dir, { idempotent: true }); } catch (_) {}
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
   try { await clearAllTempFiles(); } catch (_) {} // 取り込み・書き出しの途中のコピーも残さない
-  // フォルダを作り直したので、除外の設定も付け直す（復元の時もここを通る）
+  // フォルダを作り直したので、除外の設定も付け直す
   try { await applyBackupExclusion(); } catch (_) {}
-}
-
-export async function restoreFromPayload(payload) {
-  await wipeAllData();
-  const db = await getDB();
-
-  for (const album of (payload.albums ?? [])) {
-    await db.runAsync(
-      `INSERT OR REPLACE INTO albums (id, name, parent_id, sort_order, created_at) VALUES (?, ?, ?, ?, ?)`,
-      [album.id, album.name, album.parent_id ?? null, album.sort_order ?? 0,
-       album.created_at ?? Math.floor(Date.now() / 1000)]
-    );
-  }
-
-  const dir = photosDir();
-  for (const [filename, b64] of Object.entries(payload.files ?? {})) {
-    await FileSystem.writeAsStringAsync(`${dir}${filename}`, b64, { encoding: 'base64' });
-  }
-
-  for (const photo of (payload.photos ?? [])) {
-    await db.runAsync(
-      `INSERT OR REPLACE INTO photos
-       (id, album_id, uri, thumbnail, width, height, taken_at, added_at, sort_order, is_favorite, media_type, duration, deleted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [photo.id, photo.album_id, photo.uri, photo.thumbnail ?? null,
-       photo.width ?? null, photo.height ?? null, photo.taken_at ?? null,
-       photo.added_at ?? Math.floor(Date.now() / 1000), photo.sort_order ?? 0,
-       photo.is_favorite ?? 0, photo.media_type ?? 'photo', photo.duration ?? null,
-       photo.deleted_at ?? null]
-    );
-  }
 }

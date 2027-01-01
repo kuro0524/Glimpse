@@ -45,7 +45,7 @@ const NUMPAD = [
   ['', '0', '⌫'],
 ];
 
-export default function LockView({ navigation, route, onAuthenticated, onNavigateRestore }) {
+export default function LockView({ navigation, route, onAuthenticated }) {
   const mode = route?.params?.mode;
   const [phase, setPhase] = useState(P.LOADING);
   const [input, setInput] = useState('');
@@ -56,7 +56,6 @@ export default function LockView({ navigation, route, onAuthenticated, onNavigat
   const [copied, setCopied] = useState(false);
   const [hasRecoveryKey, setHasRecoveryKey] = useState(false);
   const pending = useRef('');
-  const fromWelcomeRef = useRef(false);
   const shakeAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -72,9 +71,9 @@ export default function LockView({ navigation, route, onAuthenticated, onNavigat
           const key = await auth.getRecoveryKey();
           setHasRecoveryKey(!!key);
         } else {
-          const key = await auth.getRecoveryKey();
-          // Recovery key exists but no passcode → post-restore setup
-          setPhase(key ? P.SETUP : P.WELCOME);
+          // アプリを入れ直した時などに、Keychain にリカバリーキーだけが残っていることがある。
+          // その時も最初から始め、設定を終える時に新しいキーに置き換えて見せる
+          setPhase(P.WELCOME);
         }
       }
     })();
@@ -116,19 +115,14 @@ export default function LockView({ navigation, route, onAuthenticated, onNavigat
       }
       case P.CONFIRM: {
         if (code === pending.current) {
+          // Keychain に前回の誤入力の回数が残っていると、すぐに全消去になるので、ここで0に戻す。
+          // パスコードは最後に保存する（途中で終わっても、次に開いた時に最初から始められる）
+          await auth.resetFailCount();
+          const newKey = await auth.generateRecoveryKey();
           await auth.setPasscode(code);
-          const existingKey = await auth.getRecoveryKey();
-          // Skip SHOW_KEY only for post-restore (existing key, user did NOT start from Welcome)
-          if (existingKey && !fromWelcomeRef.current) {
-            if (onAuthenticated) onAuthenticated();
-            else navigation?.replace('AlbumList');
-          } else {
-            fromWelcomeRef.current = false;
-            const newKey = await auth.generateRecoveryKey();
-            setGeneratedKey(newKey);
-            setKeySaved(false);
-            setPhase(P.SHOW_KEY);
-          }
+          setGeneratedKey(newKey);
+          setKeySaved(false);
+          setPhase(P.SHOW_KEY);
         } else {
           triggerShake();
           setPhase(P.SETUP);
@@ -249,23 +243,10 @@ export default function LockView({ navigation, route, onAuthenticated, onNavigat
         <View style={styles.welcomeBtns}>
           <TouchableOpacity
             style={styles.primaryBtn}
-            onPress={() => { fromWelcomeRef.current = true; setPhase(P.SETUP); }}
+            onPress={() => setPhase(P.SETUP)}
             activeOpacity={0.8}
           >
             <Text style={styles.primaryBtnText}>新しく始める</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.secondaryBtn}
-            onPress={() => {
-              if (onNavigateRestore) {
-                onNavigateRestore();
-              } else {
-                navigation?.navigate('BackupRestore', { mode: 'restore' });
-              }
-            }}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.secondaryBtnText}>バックアップから復元する</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -581,14 +562,6 @@ const styles = StyleSheet.create({
     color: '#111111',
     fontSize: 17,
     fontWeight: '600',
-  },
-  secondaryBtn: {
-    paddingVertical: 12,
-    alignItems: 'center',
-  },
-  secondaryBtnText: {
-    color: '#EBEBF5',
-    fontSize: 16,
   },
   recoveryInput: {
     backgroundColor: '#2C2C2E',

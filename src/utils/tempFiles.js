@@ -11,7 +11,7 @@ const OWN_NAMES = [
   /^glimpse_export_/,
   /^glimpse_import_/,
   /^glimpse_.*\.zip$/,
-  /^glimpse_backup_/,
+  /^glimpse_backup_/, // 以前あった全体バックアップの残り。今は作らない
 ];
 
 // 使用中のフォルダ。同じフォルダを使う処理が重なっている間は消さない
