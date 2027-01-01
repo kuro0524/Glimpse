@@ -3,6 +3,7 @@ import * as Sharing from 'expo-sharing';
 import { zip, unzip } from 'react-native-zip-archive';
 import * as db from './db';
 import { waitUntilUnlocked } from './appLock';
+import { clearLeftoverTempFiles } from './tempFiles';
 
 const EXPORT_VERSION = 2;
 const MAX_DEPTH = 50;
@@ -31,11 +32,13 @@ async function collectAlbumsRecursive(albumId, visitedIds, depth) {
 // Export an album (and all sub-albums recursively) as a ZIP file shared via the share sheet.
 // onProgress(current, total) called per file copied.
 // onReadyToShare() called just before the share sheet opens — use it to close the progress modal.
+// 戻り値: { photoCount: ZIPに入れた写真・動画の数, missingCount: ファイルがなくて入れられなかった数 }
 export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare) {
   const available = await Sharing.isAvailableAsync();
   console.log('[Export] Sharing.isAvailableAsync():', available);
   if (!available) throw new Error('このデバイスでは共有機能が利用できません');
 
+  await clearLeftoverTempFiles(); // 前回の残りを消し終えてから、同じ場所に新しく作る
   const photosDir = db.getPhotosDir();
   const ts = Date.now();
   const stagingDir = `${FileSystem.cacheDirectory}glimpse_export_${ts}`;
@@ -65,6 +68,8 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
 
     const seenFilenames = new Set();
     let doneFiles = 0;
+    let photoCount = 0;
+    let missingCount = 0;
     const manifestAlbums = [];
 
     for (const { album, photos } of allAlbumData) {
@@ -107,6 +112,9 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
           }
         }
 
+        if (exportFn) photoCount++;
+        else missingCount++;
+
         photosMeta.push({
           filename: exportFn,
           thumbnail: exportThumbFn,
@@ -131,6 +139,10 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
       });
     }
 
+    if (photoCount === 0 && missingCount > 0) {
+      throw new Error(`${missingCount}件の写真・動画のファイルが見つかりません`);
+    }
+
     const manifest = { version: EXPORT_VERSION, rootAlbumId: albumId, albums: manifestAlbums };
     await FileSystem.writeAsStringAsync(
       `${stagingDir}/manifest.json`,
@@ -151,13 +163,14 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
     // 500ms 待ってから shareAsync を呼ぶことで確実に共有シートを表示させる。
     await new Promise(r => setTimeout(r, 500));
     // 共有シートはロック画面より手前に出るので、ロック中なら解除されるまで待つ
-    if (!(await waitUntilUnlocked())) return;
+    if (!(await waitUntilUnlocked())) return null;
     console.log('[Export] calling shareAsync:', outputZip);
     await Sharing.shareAsync(outputZip, {
       mimeType: 'application/zip',
       UTI: 'public.zip-archive',
       dialogTitle: `${albumName} をエクスポート`,
     });
+    return { photoCount, missingCount };
   } finally {
     try { await FileSystem.deleteAsync(stagingDir, { idempotent: true }); } catch (_) {}
     try { await FileSystem.deleteAsync(outputZip, { idempotent: true }); } catch (_) {}
@@ -168,12 +181,16 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
 // Throws Error('CORRUPT_FILE') if the file is not a valid Glimpse export.
 // Partial imports are rolled back on error.
 // onProgress(current, total) called per photo restored.
-// Returns { albumId, albumName, photoCount }.
+// Returns { albumId, albumName, photoCount, missingCount }.
+// photoCount は実際に保存できた数、missingCount はZIPに中身がなくて保存できなかった数
 export async function importAlbumFromZip(fileUri, onProgress) {
+  await clearLeftoverTempFiles();
   const ts = Date.now();
   const tempDir = `${FileSystem.cacheDirectory}glimpse_import_${ts}/`;
   let rootNewAlbumId = null;
   const createdAlbumIds = [];
+  const createdFiles = []; // 写真のフォルダに作ったファイル名（失敗した時に消す）
+  const wipeEpoch = db.getWipeEpoch();
 
   try {
     await FileSystem.makeDirectoryAsync(tempDir, { intermediates: true });
@@ -211,6 +228,7 @@ export async function importAlbumFromZip(fileUri, onProgress) {
     const rootAlbumId = manifest.rootAlbumId ?? manifest.albums[0].id;
     const totalPhotos = manifest.albums.reduce((s, a) => s + (a.photos?.length ?? 0), 0);
     let donePhotos = 0;
+    let savedPhotos = 0;
 
     // Process albums in manifest order (DFS ensures parents appear before children)
     const idMap = new Map(); // old album id → new album id
@@ -220,6 +238,8 @@ export async function importAlbumFromZip(fileUri, onProgress) {
         ? idMap.get(albumData.parent_id)
         : null;
 
+      // 取り込みの間に全データが消去されたら、続きを入れない
+      if (db.getWipeEpoch() !== wipeEpoch) throw new Error('データが消去されたため中止しました');
       const newAlbumId = await db.createAlbum(albumData.name, newParentId);
       idMap.set(albumData.id, newAlbumId);
       createdAlbumIds.push(newAlbumId);
@@ -235,18 +255,20 @@ export async function importAlbumFromZip(fileUri, onProgress) {
           const src = `${filesDir}${photoMeta.filename}`;
           const srcInfo = await FileSystem.getInfoAsync(src);
           if (srcInfo.exists) {
+            createdFiles.push(candidate); // 途中までのコピーも消せるよう、先に覚える
             await FileSystem.copyAsync({ from: src, to: `${photosDir}${candidate}` });
             newFilename = candidate;
           }
         }
 
         let newThumb = null;
-        if (photoMeta.thumbnail) {
+        if (newFilename && photoMeta.thumbnail) {
           const tExt = photoMeta.thumbnail.split('.').pop() || 'jpg';
           const tCandidate = `${newId}_thumb.${tExt}`;
           const tSrc = `${filesDir}${photoMeta.thumbnail}`;
           const tInfo = await FileSystem.getInfoAsync(tSrc);
           if (tInfo.exists) {
+            createdFiles.push(tCandidate);
             await FileSystem.copyAsync({ from: tSrc, to: `${photosDir}${tCandidate}` });
             newThumb = tCandidate;
           }
@@ -269,6 +291,7 @@ export async function importAlbumFromZip(fileUri, onProgress) {
              photoMeta.media_type ?? 'photo',
              photoMeta.duration ?? null]
           );
+          savedPhotos++;
         }
 
         donePhotos++;
@@ -280,13 +303,16 @@ export async function importAlbumFromZip(fileUri, onProgress) {
     return {
       albumId: rootNewAlbumId ?? idMap.values().next().value,
       albumName: rootAlbumMeta?.name ?? 'インポートしたアルバム',
-      photoCount: donePhotos,
+      photoCount: savedPhotos,
+      missingCount: donePhotos - savedPhotos,
     };
   } catch (e) {
-    // Roll back all created albums. deleteAlbum is recursive so deleting the root cascades
-    // to children; subsequent calls for already-deleted children are safe no-ops.
-    for (const id of createdAlbumIds) {
-      try { await db.deleteAlbum(id); } catch (_) {}
+    // 途中まで入れたアルバムと写真を、「削除済み」に残さずファイルごと消す
+    try {
+      await db.discardImport(createdAlbumIds, createdFiles);
+    } catch (rollbackError) {
+      e.rollbackFailed = true;
+      console.warn('[Import] 途中まで入れたデータを消せませんでした', rollbackError?.message ?? String(rollbackError));
     }
     throw e;
   } finally {

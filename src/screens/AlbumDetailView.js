@@ -1121,17 +1121,35 @@ export default function AlbumDetailView({ navigation, route }) {
     }
   }
 
-  async function handleExport() {
+  function handleExport() {
+    if (isExportingRef.current) return;
+    showAlert(
+      'ZIPでエクスポート',
+      'ZIPファイルは暗号化されません。受け取った人は、パスコードなしで中の写真・動画を見られます。\n\n「人物別」で付けた名前と手直しは含まれません。取り込み直しても戻りません。',
+      [
+        { text: 'キャンセル', style: 'cancel' },
+        { text: '書き出す', onPress: runExport },
+      ]
+    );
+  }
+
+  async function runExport() {
     if (isExportingRef.current) return;
     isExportingRef.current = true;
     setExportProgress({ visible: true, current: 0, total: 0 });
     try {
-      await albumExport.exportAlbum(
+      const result = await albumExport.exportAlbum(
         albumId,
         albumName,
         (current, total) => setExportProgress({ visible: true, current, total }),
         () => setExportProgress({ visible: false, current: 0, total: 0 })
       );
+      if (result?.missingCount > 0) {
+        showAlert(
+          '一部を書き出せませんでした',
+          `ZIPに入れたのは${result.photoCount}件です。${result.missingCount}件は、写真・動画のファイルが見つからないため入っていません。`
+        );
+      }
     } catch (e) {
       console.error('[Export] handleExport error:', e);
       showAlert('エラー', `エクスポートに失敗しました。\n${e?.message ?? String(e)}`);

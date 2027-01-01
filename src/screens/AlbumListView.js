@@ -211,8 +211,9 @@ export default function AlbumListView({ navigation }) {
       );
       setImportProgress({ visible: false, current: 0, total: 0 });
       showAlert(
-        'インポート完了',
-        `「${result.albumName}」を${result.photoCount}件の写真・動画でインポートしました。`
+        result.missingCount > 0 ? '一部をインポートできませんでした' : 'インポート完了',
+        `「${result.albumName}」を${result.photoCount}件の写真・動画でインポートしました。` +
+          (result.missingCount > 0 ? `\n\n${result.missingCount}件は、ZIPに写真・動画のファイルが入っていないため保存できませんでした。` : '')
       );
       loadAlbums();
       setRefreshKey(k => k + 1);
@@ -221,7 +222,7 @@ export default function AlbumListView({ navigation }) {
       if (e.message === 'CORRUPT_FILE') {
         showAlert('ファイルが無効です', '有効なGlimpse ZIPファイルを選択してください。');
       } else {
-        showAlert('エラー', `インポートに失敗しました。\n${e?.message ?? String(e)}`);
+        showAlert('エラー', `インポートに失敗しました。${e?.rollbackFailed ? '途中まで入れた写真・動画が残っていることがあります。' : '途中まで入れた写真・動画は残していません。'}\n${e?.message ?? String(e)}`);
       }
     }
   }

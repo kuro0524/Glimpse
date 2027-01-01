@@ -335,6 +335,30 @@ export async function deleteAlbum(id) {
   ]);
 }
 
+// ZIPの取り込みに失敗した時、途中まで入れたものを消す（「削除済み」には入れない）。
+// albumIds と filenames は、その取り込みで新しく作ったものだけを渡すこと
+export async function discardImport(albumIds, filenames) {
+  if (albumIds.length > 0) {
+    const db = await getDB();
+    const albums = quoteList(albumIds);
+    const inAlbums = `SELECT id FROM photos WHERE album_id IN (${albums})`;
+    await runAtomic(db, [
+      `DELETE FROM photo_features WHERE photo_id IN (${inAlbums})`,
+      `DELETE FROM photo_faces WHERE photo_id IN (${inAlbums})`,
+      `DELETE FROM photo_face_scans WHERE photo_id IN (${inAlbums})`,
+      `DELETE FROM photos WHERE album_id IN (${albums})`,
+      `DELETE FROM people WHERE album_id IN (${albums})`,
+      `DELETE FROM albums WHERE id IN (${albums})`,
+      ...PRUNE_PEOPLE,
+    ]);
+  }
+  let failure = null;
+  for (const name of filenames) {
+    try { await FileSystem.deleteAsync(resolveUri(name), { idempotent: true }); } catch (e) { failure = e; }
+  }
+  if (failure) throw failure; // 残りも消し終えてから、消せなかったことを伝える
+}
+
 export async function reorderAlbums(orderedIds) {
   const db = await getDB();
   for (let i = 0; i < orderedIds.length; i++) {
@@ -933,8 +957,13 @@ export async function copyPhotos(ids, targetAlbumId) {
 
 // ─── Wipe / Restore ──────────────────────────────────────────────────────────
 
+// 全データを消去した回数。長くかかる処理が、消去の後に続きを書き込まないために使う
+let wipeEpoch = 0;
+export const getWipeEpoch = () => wipeEpoch;
+
 export async function wipeAllData() {
   const db = await getDB();
+  wipeEpoch++;
   faceDataEpoch++;
   await runAtomic(db, [
     'DELETE FROM photos', 'DELETE FROM albums', 'DELETE FROM photo_features', ...DELETE_FACE_DATA,
