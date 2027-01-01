@@ -44,12 +44,19 @@
           }
         }
       ],
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
       "expo-sqlite",
       [
         "expo-image-picker",
         {
-          "photosPermission": "写真や動画をGlimpseに取り込むため、また取り込み後に元の写真を削除したり、アルバムを写真アプリに書き出したりするために、フォトライブラリへのアクセスを使用します。"
+          "photosPermission": "写真や動画をGlimpseに取り込むため、また取り込み後に元の写真を削除したり、アルバムを写真アプリに書き出したりするために、フォトライブラリへのアクセスを使用します。",
+          "cameraPermission": false,
+          "microphonePermission": false
         }
       ],
       [
