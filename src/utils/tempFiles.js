@@ -2,6 +2,7 @@
 // 消すのはキャッシュの中の、下に挙げた名前のものだけ。写真のフォルダ（glimpse_photos）と
 // データベースは documentDirectory にあり、ここからは触れない。
 import * as FileSystem from 'expo-file-system/legacy';
+import { logWarn } from './log';
 
 // 選択画面やサムネイル作成のライブラリが、コピーを置くフォルダ
 const FOLDERS = ['ImagePicker', 'DocumentPicker', 'VideoThumbnails'];
@@ -33,7 +34,7 @@ async function remove(relativePath) {
   try {
     await FileSystem.deleteAsync(`${root}${relativePath}`, { idempotent: true });
   } catch (e) {
-    console.warn('[Temp] 一時ファイルを消せませんでした', e?.message ?? String(e));
+    logWarn('[Temp] 一時ファイルを消せませんでした', e);
   }
 }
 

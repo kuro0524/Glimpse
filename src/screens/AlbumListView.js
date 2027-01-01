@@ -264,7 +264,8 @@ export default function AlbumListView({ navigation }) {
           await db.renameAlbum(album.id, name);
           loadAlbums();
         } catch (e) {
-          showAlert('変更できません', '「未分類」の名前は変更できません。');
+          if (db.isProtectedAlbumError(e)) showAlert('変更できません', '「未分類」の名前は変更できません。');
+          else showAlert('エラー', '名前を変更できませんでした。');
         }
       },
     });
@@ -293,7 +294,9 @@ export default function AlbumListView({ navigation }) {
             await db.deleteAlbum(album.id);
             loadAlbums();
           } catch (e) {
-            showAlert('削除できません', '「未分類」は削除できません。');
+            if (db.isProtectedAlbumError(e)) showAlert('削除できません', '「未分類」は削除できません。');
+            else showAlert('エラー', '削除できませんでした。');
+            loadAlbums(); // サブアルバムだけ消えていることがある
           }
         },
       },

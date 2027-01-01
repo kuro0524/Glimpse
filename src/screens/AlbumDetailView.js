@@ -43,6 +43,7 @@ import PeopleDevModal from '../components/PeopleDevModal';
 import PersonPickerModal from '../components/PersonPickerModal';
 import * as FacePrint from '../../modules/face-print';
 import { scanAlbumFaces, updateAlbumPeople } from '../utils/people';
+import { logWarn } from '../utils/log';
 
 const CELL_GAP = 2;
 const SECTION_HEADER_HEIGHT = 36; // styles.sectionHeader の height と必ず揃える
@@ -495,7 +496,7 @@ export default function AlbumDetailView({ navigation, route }) {
         setSimilarStatus(null);
       })
       .catch(e => {
-        console.warn('[Similar]', e?.message ?? String(e));
+        logWarn('[Similar] シーン別に分けられませんでした', e);
         if (!cancelled()) setSimilarStatus({ phase: 'error' });
       })
       .finally(() => {
@@ -557,7 +558,7 @@ export default function AlbumDetailView({ navigation, route }) {
       setPeopleStatus(failed ? { phase: 'error' } : null);
     })()
       .catch(e => {
-        console.warn('[People]', e?.message ?? String(e));
+        logWarn('[People] 人物別に分けられませんでした', e);
         if (!cancelled()) setPeopleStatus({ phase: 'error' });
       })
       .finally(() => {
@@ -997,7 +998,7 @@ export default function AlbumDetailView({ navigation, route }) {
             showToast('シーン別を計算中…（Metro のログを見てください）');
             debugLogSimilarInAlbum(albumId)
               .then(() => showToast('シーン別の計算が終わりました'))
-              .catch(e => console.warn('[Similar]', e?.message ?? String(e)));
+              .catch(e => logWarn('[Similar] 計算できませんでした', e));
           }
           if (__DEV__ && i === 7) withFaceConsent(() => setPeopleDevVisible(true));
         }
@@ -1035,24 +1036,35 @@ export default function AlbumDetailView({ navigation, route }) {
   async function pickAndImport() {
     const wipeEpoch = db.getWipeEpoch(); // 途中で全データが消去されたら、続きを入れず、通知も出さない
     const isWiped = () => db.getWipeEpoch() !== wipeEpoch;
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images', 'videos'],
-      allowsMultipleSelection: true,
-      // 元写真を削除しても画質が落ちないよう、元の画質・形式のまま取り込む
-      quality: 1,
-      preferredAssetRepresentationMode:
-        ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
-    });
+    let result;
+    try {
+      result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'],
+        allowsMultipleSelection: true,
+        // 元写真を削除しても画質が落ちないよう、元の画質・形式のまま取り込む
+        quality: 1,
+        preferredAssetRepresentationMode:
+          ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
+      });
+    } catch (e) {
+      // 選んだ中に読み込めないものが1つでもあると、部品が全体を失敗にする（どれかは分からない）
+      logWarn('[Import] 選んだ写真を読み込めませんでした', e);
+      if (!isWiped()) {
+        showAlert('取り込めませんでした', '選んだ中に読み込めない写真・動画があるため、1件も取り込んでいません。選ぶ数を減らして、もう一度試してください。');
+      }
+      return;
+    }
     if (result.canceled || isWiped()) return;
 
     const assets = result.assets;
     // 取り込みに成功した写真の元写真ID（写真アプリ側）
     const importedAssetIds = [];
-    let importSucceeded = false;
+    let failed = 0;
+    let firstError = null;
     setImportProgress({ visible: true, current: 0, total: assets.length });
-    try {
-      for (let i = 0; i < assets.length; i++) {
-        const asset = assets[i];
+    for (let i = 0; i < assets.length && !isWiped(); i++) {
+      const asset = assets[i];
+      try {
         const isVideo = asset.type === 'video';
         const takenAt = await getCreationTime(asset.assetId);
 
@@ -1073,18 +1085,33 @@ export default function AlbumDetailView({ navigation, route }) {
           thumbnailUri,
         }, wipeEpoch);
         if (asset.assetId) importedAssetIds.push(asset.assetId);
-        setImportProgress({ visible: true, current: i + 1, total: assets.length });
+      } catch (e) {
+        if (isWiped()) break;
+        failed++; // 失敗した分だけ飛ばして続ける
+        firstError = firstError ?? e;
+        logWarn('[Import] 取り込めませんでした', e);
       }
-      importSucceeded = true;
-      await loadData();
-    } catch (e) {
-      if (!isWiped()) showAlert('エラー', `インポートに失敗しました。\n${e?.message ?? String(e)}`);
-    } finally {
-      setImportProgress({ visible: false, current: 0, total: 0 });
+      setImportProgress({ visible: true, current: i + 1, total: assets.length });
     }
+    if (!isWiped()) {
+      try {
+        await loadData();
+      } catch (e) {
+        logWarn('[Import] 一覧を更新できませんでした', e);
+      }
+    }
+    setImportProgress({ visible: false, current: 0, total: 0 });
+    if (isWiped()) return;
 
+    if (failed > 0) {
+      showAlert(
+        failed < assets.length ? '一部を取り込めませんでした' : '取り込めませんでした',
+        `${assets.length - failed}件を取り込み、${failed}件は失敗しました。\n${firstError?.message ?? String(firstError)}`
+      );
+      return;
+    }
     // すべて取り込めたときだけ、元写真の削除を案内する
-    if (importSucceeded && !isWiped()) askDeleteOriginals(assets.length, importedAssetIds);
+    askDeleteOriginals(assets.length, importedAssetIds);
   }
 
   function askDeleteOriginals(importedCount, assetIds) {
@@ -1155,7 +1182,7 @@ export default function AlbumDetailView({ navigation, route }) {
       }
     } catch (e) {
       if (db.getWipeEpoch() !== wipeEpoch) return; // 消去の後に、前のデータの通知を出さない
-      console.error('[Export] handleExport error:', e);
+      logWarn('[Export] ZIPを書き出せませんでした', e);
       showAlert('エラー', `エクスポートに失敗しました。\n${e?.message ?? String(e)}`);
     } finally {
       setExportProgress({ visible: false, current: 0, total: 0 });
@@ -1255,8 +1282,12 @@ export default function AlbumDetailView({ navigation, route }) {
       defaultValue: album.name,
       onConfirm: async (name) => {
         setPrompt(p => ({ ...p, visible: false }));
-        await db.renameAlbum(album.id, name);
-        await loadData();
+        try {
+          await db.renameAlbum(album.id, name);
+          await loadData();
+        } catch (_) {
+          showAlert('エラー', '名前を変更できませんでした。');
+        }
       },
     });
   }
@@ -1267,7 +1298,11 @@ export default function AlbumDetailView({ navigation, route }) {
         text: '削除',
         style: 'destructive',
         onPress: async () => {
-          await db.deleteAlbum(album.id);
+          try {
+            await db.deleteAlbum(album.id);
+          } catch (_) {
+            showAlert('エラー', '削除できませんでした。');
+          }
           await loadData();
         },
       },

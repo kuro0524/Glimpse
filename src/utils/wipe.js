@@ -3,6 +3,7 @@
 import * as auth from './auth';
 import * as db from './db';
 import { discardWaiting } from './appLock';
+import { logWarn } from './log';
 
 let running = null;
 
@@ -17,7 +18,7 @@ async function run() {
   try {
     await auth.markWipePending();
   } catch (e) {
-    console.warn('[Wipe] 消去の印を付けられませんでした', e?.message ?? String(e));
+    logWarn('[Wipe] 消去の印を付けられませんでした', e);
   }
   await db.wipeAllData();
   await auth.wipeAllData();

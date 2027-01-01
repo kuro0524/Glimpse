@@ -2,6 +2,7 @@
 // 結果は Metro のログに出す。写真は端末の外に出さない（通信しない）。
 import * as db from './db';
 import * as FeaturePrint from '../../modules/feature-print';
+import { logWarn } from './log';
 
 const LOG = '[Similar]';
 
@@ -26,7 +27,7 @@ async function computeMissingFeaturePrints(albumId, onProgress) {
       times.push(fp.ms);
     } catch (e) {
       failed++;
-      console.warn(LOG, '特徴量を作れませんでした', t.id, e?.message ?? String(e));
+      logWarn(`${LOG} 特徴量を作れませんでした`, e, t.id);
     }
     onProgress?.(i + 1, targets.length);
   }
@@ -74,7 +75,7 @@ export async function findSimilarPairsForAlbum(albumId, { onProgress, onPhase, i
       await db.saveFeaturePrint(t.id, fp.revision, t.source, fp.data);
     } catch (e) {
       onFailed?.(t.id);
-      console.warn(LOG, '特徴量を作れませんでした', t.id, e?.message ?? String(e));
+      logWarn(`${LOG} 特徴量を作れませんでした`, e, t.id);
     }
     onProgress?.(i + 1, targets.length);
   }

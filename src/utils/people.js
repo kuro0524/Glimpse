@@ -2,6 +2,7 @@
 // ZIPなどの書き出しには入れない。写真は端末の外に出さない（通信しない）。
 import * as db from './db';
 import * as FacePrint from '../../modules/face-print';
+import { logWarn } from './log';
 
 // 同じ人とみなす類似度（グループの平均どうし）
 export const PEOPLE_THRESHOLD = 0.45;
@@ -41,7 +42,7 @@ export async function scanAlbumFaces(albumId, { onProgress, onFailed, skip, isCa
     } catch (e) {
       failed++;
       onFailed?.(t.id);
-      console.warn('[People]', '顔を調べられませんでした', t.id, e?.message ?? String(e));
+      logWarn('[People] 顔を調べられませんでした', e, t.id);
     }
     if (isCancelled()) break;
     onProgress?.({ current: i + 1, total: targets.length, averageMs: done > 0 ? totalMs / done : null });

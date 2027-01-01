@@ -4,6 +4,7 @@ import { zip, unzip } from 'react-native-zip-archive';
 import * as db from './db';
 import { waitUntilUnlocked } from './appLock';
 import { clearLeftoverTempFiles } from './tempFiles';
+import { logWarn } from './log';
 
 const EXPORT_VERSION = 2;
 const MAX_DEPTH = 50;
@@ -36,7 +37,6 @@ async function collectAlbumsRecursive(albumId, visitedIds, depth) {
 export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare) {
   const wipeEpoch = db.getWipeEpoch(); // 途中で全データが消去されたら中止する
   const available = await Sharing.isAvailableAsync();
-  console.log('[Export] Sharing.isAvailableAsync():', available);
   if (!available) throw new Error('このデバイスでは共有機能が利用できません');
 
   await clearLeftoverTempFiles(); // 前回の残りを消し終えてから、同じ場所に新しく作る
@@ -153,10 +153,8 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
       { encoding: 'utf8' }
     );
 
-    const zippedPath = await zip(stagingDir, outputZip);
-    console.log('[Export] zip() returned:', zippedPath);
+    await zip(stagingDir, outputZip);
     const zipInfo = await FileSystem.getInfoAsync(outputZip);
-    console.log('[Export] outputZip info:', JSON.stringify(zipInfo));
     if (!zipInfo.exists || zipInfo.size === 0) throw new Error('ZIPファイルの生成に失敗しました');
     try { await FileSystem.deleteAsync(stagingDir, { idempotent: true }); } catch (_) {}
 
@@ -170,7 +168,6 @@ export async function exportAlbum(albumId, albumName, onProgress, onReadyToShare
     db.assertNotWiped(wipeEpoch);
     if (!(await waitUntilUnlocked())) return null;
     db.assertNotWiped(wipeEpoch);
-    console.log('[Export] calling shareAsync:', outputZip);
     await Sharing.shareAsync(outputZip, {
       mimeType: 'application/zip',
       UTI: 'public.zip-archive',
@@ -318,7 +315,7 @@ export async function importAlbumFromZip(fileUri, onProgress) {
       await db.discardImport(createdAlbumIds, createdFiles);
     } catch (rollbackError) {
       e.rollbackFailed = true;
-      console.warn('[Import] 途中まで入れたデータを消せませんでした', rollbackError?.message ?? String(rollbackError));
+      logWarn('[Import] 途中まで入れたデータを消せませんでした', rollbackError);
     }
     throw e;
   } finally {

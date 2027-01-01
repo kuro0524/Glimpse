@@ -26,6 +26,7 @@ import {
 import DevSlider from './DevSlider';
 import FaceThumb from './FaceThumb';
 import ModalPrivacyCover, { useModalPrivacy } from './ModalPrivacyCover';
+import { logWarn } from '../utils/log';
 
 const FACE_SIZE = 72;
 const GAP = 6;
@@ -97,7 +98,7 @@ export default function PeopleDevModal({ albumId, onClose }) {
     }
 
     run().catch(e => {
-      console.warn('[People]', errorText(e));
+      logWarn('[People] 人物別を試せませんでした', e);
       if (!cancelled) setStatus(`失敗しました：${errorText(e)}`);
     });
     return () => { cancelled = true; };

@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { Image, View } from 'react-native';
 import * as FacePrint from '../../modules/face-print';
+import { logWarn } from '../utils/log';
 
 export default function FaceThumb({ face, size, cache }) {
   const [uri, setUri] = useState(cache.get(face.id) ?? null);
@@ -17,7 +18,7 @@ export default function FaceThumb({ face, size, cache }) {
           cache.set(face.id, result);
           if (alive) setUri(result);
         })
-        .catch(e => console.warn('[People]', '顔を切り抜けませんでした', e?.message ?? String(e)));
+        .catch(e => logWarn('[People] 顔を切り抜けませんでした', e));
     }
     return () => { alive = false; };
   }, [face, cache]);

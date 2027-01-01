@@ -18,6 +18,7 @@ import * as db from './src/utils/db';
 import { clearLeftoverTempFiles } from './src/utils/tempFiles';
 import { beginUnlock, finishUnlock, isProgressRunning, useAppLock } from './src/utils/appLock';
 import * as PrivacyGuard from './modules/privacy-guard';
+import { logWarn } from './src/utils/log';
 
 const Stack = createNativeStackNavigator();
 
@@ -56,7 +57,7 @@ export default function App() {
         try {
           SplashScreen.hide();
         } catch (e) {
-          console.warn('[Splash] 起動画面を外せませんでした', e?.message ?? String(e));
+          logWarn('[Splash] 起動画面を外せませんでした', e);
         }
       });
     });

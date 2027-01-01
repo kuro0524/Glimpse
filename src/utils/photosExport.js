@@ -3,6 +3,7 @@
 import * as MediaLibrary from 'expo-media-library/legacy';
 import * as db from './db';
 import { showAlert } from './appLock';
+import { logWarn } from './log';
 
 async function collectItems(albumId, visited = new Set(), depth = 0) {
   if (depth > 50 || visited.has(albumId)) return [];
@@ -37,27 +38,43 @@ async function uniqueAlbumName(name) {
 }
 
 // mode: 'cameraRoll' | 'album'
+// 保存できないものは飛ばして続ける。
+// 戻り値: { count: 保存できた数, failed: 保存できなかった数, photosAlbumName, albumFailed: アルバムに入れられなかったか }
 async function exportAlbumToPhotos(albumId, albumName, mode, onProgress) {
   const wipeEpoch = db.getWipeEpoch(); // 途中で全データが消去されたら中止する
   const files = await collectItems(albumId);
-  if (files.length === 0) return { count: 0 };
+  if (files.length === 0) return { count: 0, failed: 0 };
 
   const assets = [];
+  let failed = 0;
   for (let i = 0; i < files.length; i++) {
     db.assertNotWiped(wipeEpoch);
-    assets.push(await MediaLibrary.createAssetAsync(toFileUri(files[i])));
+    try {
+      assets.push(await MediaLibrary.createAssetAsync(toFileUri(files[i])));
+    } catch (e) {
+      failed++;
+      logWarn('[Photos] 写真アプリに保存できませんでした', e);
+    }
     onProgress?.(i + 1, files.length);
   }
 
   db.assertNotWiped(wipeEpoch);
   let photosAlbumName = null;
-  if (mode === 'album') {
-    photosAlbumName = await uniqueAlbumName(albumName);
-    const [first, ...rest] = assets;
-    const created = await MediaLibrary.createAlbumAsync(photosAlbumName, first, false);
-    if (rest.length > 0) await MediaLibrary.addAssetsToAlbumAsync(rest, created, false);
+  let albumFailed = false;
+  if (mode === 'album' && assets.length > 0) {
+    try {
+      photosAlbumName = await uniqueAlbumName(albumName);
+      db.assertNotWiped(wipeEpoch);
+      const [first, ...rest] = assets;
+      const created = await MediaLibrary.createAlbumAsync(photosAlbumName, first, false);
+      if (rest.length > 0 && !(await MediaLibrary.addAssetsToAlbumAsync(rest, created, false))) albumFailed = true;
+    } catch (e) {
+      // 写真・動画の保存は済んでいるので、全体の失敗にはしない
+      albumFailed = true;
+      logWarn('[Photos] 写真アプリのアルバムに入れられませんでした', e);
+    }
   }
-  return { count: assets.length, photosAlbumName };
+  return { count: assets.length, failed, photosAlbumName, albumFailed };
 }
 
 async function ensurePermission(mode) {
@@ -88,12 +105,19 @@ export function promptExportToPhotos(album, setProgress) {
         (current, total) => setProgress({ visible: true, current, total }));
       setProgress({ visible: false, current: 0, total: 0 });
       if (db.getWipeEpoch() !== wipeEpoch) return; // 消去の後に、前のアルバムの名前を出さない
-      if (result.count === 0) {
+      const { count, failed } = result;
+      const failedNote = failed > 0 ? `\n${failed}件は保存できませんでした。` : '';
+      const title = failed > 0 || result.albumFailed ? '一部を書き出せませんでした' : '書き出し完了';
+      if (count === 0 && failed === 0) {
         showAlert('書き出す項目がありません', `「${album.name}」には写真・動画がありません。`);
+      } else if (count === 0) {
+        showAlert('書き出せませんでした', `${failed}件すべてを保存できませんでした。`);
+      } else if (result.albumFailed) {
+        showAlert(title, `${count}件を写真アプリに保存しましたが、アルバムにまとめられませんでした。${failedNote}`);
       } else if (mode === 'album') {
-        showAlert('書き出し完了', `写真アプリにアルバム「${result.photosAlbumName}」を作り、${result.count}件を保存しました。`);
+        showAlert(title, `写真アプリにアルバム「${result.photosAlbumName}」を作り、${count}件を保存しました。${failedNote}`);
       } else {
-        showAlert('書き出し完了', `${result.count}件をカメラロールに保存しました。`);
+        showAlert(title, `${count}件をカメラロールに保存しました。${failedNote}`);
       }
     } catch (e) {
       setProgress({ visible: false, current: 0, total: 0 });

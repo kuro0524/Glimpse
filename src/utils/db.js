@@ -2,6 +2,7 @@ import * as SQLite from 'expo-sqlite';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as FeaturePrint from '../../modules/feature-print';
 import { clearAllTempFiles } from './tempFiles';
+import { logWarn } from './log';
 
 let _db = null;
 let _dbPromise = null;
@@ -12,6 +13,9 @@ const WIPED_DIR_PREFIX = 'glimpse_wiped_';
 export const TRASH_RETENTION_DAYS = 7;
 export const ORPHAN_ALBUM_ID = 'alb_orphan_restored';
 const ORPHAN_ALBUM_NAME = '未分類';
+const PROTECTED_ALBUM = 'PROTECTED_ALBUM';
+// 「未分類」の名前を変えようとした時、削除しようとした時の例外か
+export const isProtectedAlbumError = e => e?.message === PROTECTED_ALBUM;
 
 function photosDir() {
   return `${FileSystem.documentDirectory}${PHOTOS_DIR_NAME}`;
@@ -181,7 +185,7 @@ async function _openDB() {
   await _runMigrations(conn);
   // 起動のたびに（データベースを開いた直後＝ -wal / -shm もできた後で）バックアップ除外を付け直す。
   // 失敗してもアプリの動作は止めない
-  applyBackupExclusion().catch(e => console.warn('[Backup] 除外の設定に失敗しました', e?.message ?? String(e)));
+  applyBackupExclusion().catch(e => logWarn('[Backup] 除外の設定に失敗しました', e));
   return conn;
 }
 
@@ -302,13 +306,13 @@ export async function createAlbum(name, parentId = null) {
 }
 
 export async function renameAlbum(id, name) {
-  if (id === ORPHAN_ALBUM_ID) throw new Error('PROTECTED_ALBUM');
+  if (id === ORPHAN_ALBUM_ID) throw new Error(PROTECTED_ALBUM);
   const db = await getDB();
   await db.runAsync(`UPDATE albums SET name = ? WHERE id = ?`, [name, id]);
 }
 
 export async function deleteAlbum(id) {
-  if (id === ORPHAN_ALBUM_ID) throw new Error('PROTECTED_ALBUM');
+  if (id === ORPHAN_ALBUM_ID) throw new Error(PROTECTED_ALBUM);
   const db = await getDB();
   await db.runAsync(
     `UPDATE photos SET deleted_at = ? WHERE album_id = ? AND deleted_at IS NULL`,
@@ -516,42 +520,96 @@ async function getOrCreateOrphanAlbum() {
   return ORPHAN_ALBUM_ID;
 }
 
+// 復元と完全な削除が同じ写真で重ならないよう、1枚ずつ順番に行う
+// （自動削除がファイルを消している途中で復元すると、ファイルのない写真がアルバムに戻ってしまう）
+let trashQueue = Promise.resolve();
+function inTrashQueue(job) {
+  const result = trashQueue.then(job);
+  trashQueue = result.catch(() => {});
+  return result;
+}
+
 export async function restorePhotos(ids) {
   const db = await getDB();
-  for (const id of ids) {
-    const photo = await db.getFirstAsync(`SELECT album_id FROM photos WHERE id = ? AND deleted_at IS NOT NULL`, [id]);
-    if (!photo) continue;
-    const album = await db.getFirstAsync(`SELECT id FROM albums WHERE id = ?`, [photo.album_id]);
-    if (album) {
-      await db.runAsync(`UPDATE photos SET deleted_at = NULL WHERE id = ?`, [id]);
-    } else {
-      const orphanAlbumId = await getOrCreateOrphanAlbum();
-      await runAtomic(db, [
-        ...moveStatements([id], orphanAlbumId),
-        `UPDATE photos SET deleted_at = NULL WHERE id = ${quote(id)}`,
-      ]);
-    }
+  for (const id of ids) await inTrashQueue(() => restoreOne(db, id));
+}
+
+async function restoreOne(db, id) {
+  const photo = await db.getFirstAsync(`SELECT album_id FROM photos WHERE id = ? AND deleted_at IS NOT NULL`, [id]);
+  if (!photo) return;
+  const album = await db.getFirstAsync(`SELECT id FROM albums WHERE id = ?`, [photo.album_id]);
+  if (album) {
+    await db.runAsync(`UPDATE photos SET deleted_at = NULL WHERE id = ?`, [id]);
+  } else {
+    const orphanAlbumId = await getOrCreateOrphanAlbum();
+    await runAtomic(db, [
+      ...moveStatements([id], orphanAlbumId),
+      `UPDATE photos SET deleted_at = NULL WHERE id = ${quote(id)}`,
+    ]);
   }
 }
 
-export async function permanentlyDeletePhotos(ids) {
+const retentionCutoff = () => Math.floor(Date.now() / 1000) - TRASH_RETENTION_DAYS * 86400;
+
+// 「削除済み」の写真を完全に消す。ファイルがなくなったことを確かめてから、記録を消す。
+// 消せなかったものは「削除済み」に残し、期限切れの扱いにして、次の自動削除でやり直す。
+// deletedBefore を渡すと、その時刻までに削除したものだけを消す。
+// 戻り値: { deleted, failed } それぞれの件数
+export async function permanentlyDeletePhotos(ids, { deletedBefore = Number.MAX_SAFE_INTEGER } = {}) {
   const db = await getDB();
+  let deleted = 0;
+  let failed = 0;
   for (const id of ids) {
-    const row = await db.getFirstAsync(`SELECT uri, thumbnail FROM photos WHERE id = ? AND deleted_at IS NOT NULL`, [id]);
-    if (row) {
-      try { await FileSystem.deleteAsync(resolveUri(row.uri), { idempotent: true }); } catch (_) {}
-      if (row.thumbnail) {
-        try { await FileSystem.deleteAsync(resolveUri(row.thumbnail), { idempotent: true }); } catch (_) {}
+    await inTrashQueue(async () => {
+      try {
+        if (await deleteOneForever(db, id, deletedBefore)) deleted++;
+      } catch (e) {
+        failed++;
+        logWarn('[Trash] 完全に削除できませんでした', e, id);
+        try {
+          await db.runAsync(
+            `UPDATE photos SET deleted_at = MIN(deleted_at, ?) WHERE id = ? AND deleted_at IS NOT NULL`,
+            [retentionCutoff(), id]
+          );
+        } catch (_) {}
       }
-      await runAtomic(db, [
-        `DELETE FROM photos WHERE id = ${quote(id)}`,
-        `DELETE FROM photo_features WHERE photo_id = ${quote(id)}`,
-        `DELETE FROM photo_faces WHERE photo_id = ${quote(id)}`,
-        `DELETE FROM photo_face_scans WHERE photo_id = ${quote(id)}`,
-        ...PRUNE_PEOPLE,
-      ]);
-    }
+    });
   }
+  return { deleted, failed };
+}
+
+async function deleteOneForever(db, id, deletedBefore) {
+  // 順番を待つ間に復元されていることがあるので、消す直前に確かめる
+  const row = await db.getFirstAsync(
+    `SELECT uri, thumbnail FROM photos WHERE id = ? AND deleted_at IS NOT NULL AND deleted_at <= ?`,
+    [id, deletedBefore]
+  );
+  if (!row) return false;
+  // サムネイルを先に消す。途中で失敗しても、写真・動画の本体は残っているので復元できる
+  for (const stored of [row.thumbnail, row.uri]) {
+    if (stored) await deletePhotoFile(db, id, toFilename(stored));
+  }
+  await runAtomic(db, [
+    `DELETE FROM photos WHERE id = ${quote(id)}`,
+    `DELETE FROM photo_features WHERE photo_id = ${quote(id)}`,
+    `DELETE FROM photo_faces WHERE photo_id = ${quote(id)}`,
+    `DELETE FROM photo_face_scans WHERE photo_id = ${quote(id)}`,
+    ...PRUNE_PEOPLE,
+  ]);
+  return true;
+}
+
+// 写真のファイルを1つ消し、なくなったことを確かめる。もともとなければ、消えたものとして扱う
+async function deletePhotoFile(db, photoId, filename) {
+  if (!filename || filename === '.' || filename === '..') return; // フォルダごと消さないように
+  const shared = await db.getFirstAsync(
+    `SELECT id FROM photos WHERE id <> ? AND (uri = ? OR thumbnail = ?)`, [photoId, filename, filename]
+  );
+  if (shared) return; // ほかの写真が使っているファイルは残す
+  const uri = resolveUri(filename);
+  let error = null;
+  try { await FileSystem.deleteAsync(uri, { idempotent: true }); } catch (e) { error = e; }
+  if ((await FileSystem.getInfoAsync(uri)).exists) throw error ?? new Error('ファイルを消せませんでした');
 }
 
 const trashChangeListeners = new Set();
@@ -575,12 +633,12 @@ export function purgeExpiredTrash() {
 
 async function _purgeExpiredTrash() {
   const db = await getDB();
-  const cutoff = Math.floor(Date.now() / 1000) - TRASH_RETENTION_DAYS * 86400;
+  const cutoff = retentionCutoff();
   const rows = await db.getAllAsync(
     `SELECT id FROM photos WHERE deleted_at IS NOT NULL AND deleted_at <= ?`, [cutoff]
   );
   if (rows.length === 0) return;
-  await permanentlyDeletePhotos(rows.map(r => r.id));
+  await permanentlyDeletePhotos(rows.map(r => r.id), { deletedBefore: cutoff }); // 失敗した分は次回やり直す
   trashChangeListeners.forEach(fn => fn());
 }
 
@@ -976,7 +1034,7 @@ export async function removeWipedPhotos() {
       try {
         await FileSystem.deleteAsync(`${root}${name}`, { idempotent: true });
       } catch (e) {
-        console.warn('[Wipe] 写真のフォルダを消せませんでした', e?.message ?? String(e));
+        logWarn('[Wipe] 写真のフォルダを消せませんでした', e);
       }
     }
     names = await find();
@@ -992,7 +1050,7 @@ async function discardPhotosDir() {
     try {
       await FileSystem.moveAsync({ from: dir, to: `${FileSystem.documentDirectory}${WIPED_DIR_PREFIX}${Date.now()}` });
     } catch (e) {
-      console.warn('[Wipe] 写真のフォルダを切り離せませんでした', e?.message ?? String(e));
+      logWarn('[Wipe] 写真のフォルダを切り離せませんでした', e);
     }
   }
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true });

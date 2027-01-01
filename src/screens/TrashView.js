@@ -397,16 +397,27 @@ export default function TrashView({ navigation }) {
             isBusyRef.current = true;
             const idsToDelete = [...selectedIds];
             const total = idsToDelete.length;
+            const wipeEpoch = db.getWipeEpoch();
+            let deleted = 0;
+            let failed = 0;
             setDeleteProgress({ visible: true, current: 0, total });
-            try {
-              for (let i = 0; i < idsToDelete.length; i++) {
-                await db.permanentlyDeletePhotos([idsToDelete[i]]);
-                setDeleteProgress({ visible: true, current: i + 1, total });
+            for (let i = 0; i < idsToDelete.length; i++) {
+              try {
+                const result = await db.permanentlyDeletePhotos([idsToDelete[i]]);
+                deleted += result.deleted;
+                failed += result.failed;
+              } catch (_) {
+                failed++; // 1件失敗しても、残りは続ける
               }
-            } catch (e) {
-              showAlert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
-            } finally {
-              setDeleteProgress({ visible: false, current: 0, total: 0 });
+              setDeleteProgress({ visible: true, current: i + 1, total });
+            }
+            setDeleteProgress({ visible: false, current: 0, total: 0 });
+            // 途中で全データが消去されたら、前のデータの通知を出さない
+            if (failed > 0 && db.getWipeEpoch() === wipeEpoch) {
+              showAlert(
+                '一部を削除できませんでした',
+                `${deleted}件を完全に削除しました。${failed}件は削除できなかったため、「削除済み」に残しています。次の自動削除でもう一度削除します。`
+              );
             }
             cancelSelect();
             try {

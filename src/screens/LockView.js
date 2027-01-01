@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import * as auth from '../utils/auth';
 import { wipeEverything } from '../utils/wipe';
+import { logWarn } from '../utils/log';
 
 const P = {
   LOADING: 'loading',
@@ -74,7 +75,7 @@ export default function LockView({ navigation, route, onAuthenticated, onWipeSta
       await wipeEverything();
       setPhase(P.WELCOME);
     } catch (e) {
-      console.warn('[Wipe] 消去を終えられませんでした', e?.message ?? String(e));
+      logWarn('[Wipe] 消去を終えられませんでした', e);
       setPhase(P.WIPE_FAILED);
     }
   }
@@ -101,7 +102,7 @@ export default function LockView({ navigation, route, onAuthenticated, onWipeSta
         }
       }
     } catch (e) {
-      console.warn('[Lock] 読み込めませんでした', e?.message ?? String(e));
+      logWarn('[Lock] 読み込めませんでした', e);
       setPhase(P.LOAD_FAILED);
     }
   }, [mode]);
