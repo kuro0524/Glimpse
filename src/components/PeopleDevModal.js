@@ -66,7 +66,7 @@ export default function PeopleDevModal({ albumId, onClose }) {
     async function run() {
       if (!FacePrint.isAvailable) {
         setSelfTest('自己診断：できません');
-        setStatus('このアプリには人物の機能が入っていません（Glimpse Dev を作り直してください）');
+        setStatus('このアプリには「人物別」の機能が入っていません（Glimpse Dev を作り直してください）');
         return;
       }
       try {
@@ -86,7 +86,7 @@ export default function PeopleDevModal({ albumId, onClose }) {
       const scan = await scanAlbumFaces(albumId, { isCancelled, onProgress: p => { if (!cancelled) setProgress(p); } });
       if (cancelled) return;
 
-      setStatus('人物ごとに分けています…');
+      setStatus('人物別に分けています…');
       const { faces, counts } = await db.getAlbumFaces(albumId, FacePrint.MODEL_VERSION);
       const used = faces.slice(0, MAX_FACES);
       const result = await prepareFaces(used, isCancelled);
@@ -132,7 +132,7 @@ export default function PeopleDevModal({ albumId, onClose }) {
         style={[styles.container, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}
       >
         <View style={styles.header}>
-          <Text style={styles.title}>[開発] 人物を試す</Text>
+          <Text style={styles.title}>[開発] 人物別を試す</Text>
           <TouchableOpacity onPress={onClose} style={styles.close}>
             <Text style={styles.closeText}>閉じる</Text>
           </TouchableOpacity>

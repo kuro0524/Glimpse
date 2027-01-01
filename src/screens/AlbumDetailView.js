@@ -208,7 +208,7 @@ export default function AlbumDetailView({ navigation, route }) {
   const [subAlbums, setSubAlbums] = useState([]);
   const [sortMode, setSortMode] = useState('added_at');
   const [refreshKey, setRefreshKey] = useState(0);
-  // ── 似た写真 ──
+  // ── シーン別（似た写真） ──
   const [similarOn, setSimilarOn] = useState(false);
   // { ids: Set（比べた写真）, pairs: [{ a, b, d }] }。しきい値を変えてもこれは計算し直さない
   const [similarResult, setSimilarResult] = useState(null);
@@ -218,7 +218,7 @@ export default function AlbumDetailView({ navigation, route }) {
   const [similarThreshold, setSimilarThreshold] = useState(DEFAULT_THRESHOLD);
   const [similarTick, setSimilarTick] = useState(0);
   const [peopleDevVisible, setPeopleDevVisible] = useState(false); // 開発用だけ
-  // ── 人物 ──（「似た写真」と同時にはオンにできない）
+  // ── 人物別 ──（「シーン別」と同時にはオンにできない）
   const [peopleOn, setPeopleOn] = useState(false);
   // データベースに保存してある人物（db.getAlbumPeople の結果）。読み込む前は null
   const [people, setPeople] = useState(null);
@@ -344,11 +344,11 @@ export default function AlbumDetailView({ navigation, route }) {
       }
     };
     if (showGroups) {
-      // 日付の見出しと同じ形で「グループ1 ・ 4枚」の見出しを付け、最後に残りの写真を並べる
+      // 日付の見出しと同じ形で「シーン1 ・ 4枚」の見出しを付け、最後に残りの写真を並べる
       const rows = [];
       similarGroups.forEach((group, gi) =>
-        pushSection(rows, `グループ${gi + 1} ・ ${group.length}枚`, group, `similar-${gi}`));
-      if (similarRest.length > 0) pushSection(rows, `似た写真なし ・ ${similarRest.length}枚`, similarRest);
+        pushSection(rows, `シーン${gi + 1} ・ ${group.length}枚`, group, `similar-${gi}`));
+      if (similarRest.length > 0) pushSection(rows, `似たシーンなし ・ ${similarRest.length}枚`, similarRest);
       return rows;
     }
     if (showPeople) {
@@ -424,7 +424,7 @@ export default function AlbumDetailView({ navigation, route }) {
       return;
     }
     // グループや人物の写真は、押した欄の写真だけをビューアで左右に見られるようにする。
-    // 「似た写真なし」「人物なし」の写真は、ふだんと同じくアルバム全体を見られる
+    // 「似たシーンなし」「人物なし」の写真は、ふだんと同じくアルバム全体を見られる
     const group = sectionPhotosRef.current.get(sectionKey);
     if (group) {
       navigation.navigate('PhotoViewer', {
@@ -508,10 +508,10 @@ export default function AlbumDetailView({ navigation, route }) {
 
   const similarStatusText = !similarOn ? '' :
     similarStatus?.phase === 'checking' ? `${similarStatus.current}/${similarStatus.total}枚を確認中` :
-    similarStatus?.phase === 'grouping' ? '似た写真を探しています…' :
-    similarStatus?.phase === 'unavailable' ? 'このアプリには似た写真の機能が入っていません' :
-    similarStatus?.phase === 'error' ? '似た写真を探せませんでした' :
-    similarResult ? `${similarGroups.length}グループ ・ 似た写真なし ${similarRest.length}枚` : '';
+    similarStatus?.phase === 'grouping' ? 'シーン別に分けています…' :
+    similarStatus?.phase === 'unavailable' ? 'このアプリには「シーン別」の機能が入っていません' :
+    similarStatus?.phase === 'error' ? 'シーン別に分けられませんでした' :
+    similarResult ? `${similarGroups.length}シーン ・ 似たシーンなし ${similarRest.length}枚` : '';
 
   // ── 人物：まだ調べていない写真の顔を調べ、新しい顔だけを人物に分ける ──────────────
   // 分け方・名前・手直しはデータベースに保存してあるので、開くたびに全部を分け直すことはない。
@@ -576,11 +576,11 @@ export default function AlbumDetailView({ navigation, route }) {
         return;
       }
     } catch (e) {
-      showAlert('エラー', `人物の表示を始められませんでした。\n${e?.message ?? String(e)}`);
+      showAlert('エラー', `「人物別」の表示を始められませんでした。\n${e?.message ?? String(e)}`);
       return;
     }
     showAlert(
-      '人物ごとに表示',
+      '人物別に表示',
       '顔の特徴を端末の中だけで計算し、保存します。外部には送りません。\n\n保存したデータは、設定の「顔のデータをすべて削除」でいつでも消せます。',
       [
         { text: 'キャンセル', style: 'cancel' },
@@ -591,7 +591,7 @@ export default function AlbumDetailView({ navigation, route }) {
               await db.setFaceConsent();
               start();
             } catch (e) {
-              showAlert('エラー', `人物の表示を始められませんでした。\n${e?.message ?? String(e)}`);
+              showAlert('エラー', `「人物別」の表示を始められませんでした。\n${e?.message ?? String(e)}`);
             }
           },
         },
@@ -610,7 +610,7 @@ export default function AlbumDetailView({ navigation, route }) {
       return;
     }
     if (!FacePrint.isAvailable) {
-      showToast('このアプリには人物の機能が入っていません');
+      showToast('このアプリには「人物別」の機能が入っていません');
       return;
     }
     withFaceConsent(() => {
@@ -720,8 +720,8 @@ export default function AlbumDetailView({ navigation, route }) {
 
   const peopleStatusText = !peopleOn ? '' :
     peopleStatus?.phase === 'checking' ? `${peopleStatus.current}/${peopleStatus.total}枚を確認中` :
-    peopleStatus?.phase === 'grouping' ? '人物を探しています…' :
-    peopleStatus?.phase === 'error' ? '人物を調べられませんでした' :
+    peopleStatus?.phase === 'grouping' ? '人物別に分けています…' :
+    peopleStatus?.phase === 'error' ? '人物別に分けられませんでした' :
     people ? `${peopleSections.length}人 ・ 人物なし ${peopleRest.length}枚` : '';
   const groupStatusText = similarStatusText || peopleStatusText;
 
@@ -982,7 +982,7 @@ export default function AlbumDetailView({ navigation, route }) {
           options: [
             'キャンセル', '写真・動画を追加', 'サブアルバムを作成', '並び順を変更', '写真アプリに書き出し', 'ZIPでエクスポート',
             // 開発用（Metro につないでいる時だけ）：検出の試作
-            ...(__DEV__ ? ['[開発] 似た写真をログに出す', '[開発] 人物を試す'] : []),
+            ...(__DEV__ ? ['[開発] シーン別をログに出す', '[開発] 人物別を試す'] : []),
           ],
           cancelButtonIndex: 0,
         },
@@ -993,9 +993,9 @@ export default function AlbumDetailView({ navigation, route }) {
           if (i === 4) promptExportToPhotos({ id: albumId, name: albumName }, setPhotosExportProgress);
           if (i === 5) handleExport();
           if (__DEV__ && i === 6) {
-            showToast('似た写真を計算中…（Metro のログを見てください）');
+            showToast('シーン別を計算中…（Metro のログを見てください）');
             debugLogSimilarInAlbum(albumId)
-              .then(() => showToast('似た写真の計算が終わりました'))
+              .then(() => showToast('シーン別の計算が終わりました'))
               .catch(e => console.warn('[Similar]', e?.message ?? String(e)));
           }
           if (__DEV__ && i === 7) withFaceConsent(() => setPeopleDevVisible(true));
@@ -1345,7 +1345,7 @@ export default function AlbumDetailView({ navigation, route }) {
               activeOpacity={0.7}
             >
               <Ionicons name="copy-outline" size={14} color={similarOn ? '#111111' : '#EBEBF5'} />
-              <Text style={[styles.similarToggleText, similarOn && styles.similarToggleTextOn]}>似た写真</Text>
+              <Text style={[styles.similarToggleText, similarOn && styles.similarToggleTextOn]}>シーン別</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.similarToggle, peopleOn && styles.similarToggleOn]}
@@ -1353,7 +1353,7 @@ export default function AlbumDetailView({ navigation, route }) {
               activeOpacity={0.7}
             >
               <Ionicons name="people-outline" size={14} color={peopleOn ? '#111111' : '#EBEBF5'} />
-              <Text style={[styles.similarToggleText, peopleOn && styles.similarToggleTextOn]}>人物</Text>
+              <Text style={[styles.similarToggleText, peopleOn && styles.similarToggleTextOn]}>人物別</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -1712,7 +1712,8 @@ const styles = StyleSheet.create({
   empty: { alignItems: 'center', marginTop: 80 },
   emptyText: { color: '#8E8E93', fontSize: 17, marginBottom: 8 },
   emptyHint: { color: '#636366', fontSize: 13 },
-  similarRow: { flexDirection: 'row', alignItems: 'center', marginTop: 8, gap: 10 },
+  // 文字を大きくする設定で1行に収まらない時は、文字を切らずにボタンを次の行へ送る
+  similarRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 8, gap: 10 },
   similarToggle: {
     flexDirection: 'row',
     alignItems: 'center',

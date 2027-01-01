@@ -33,7 +33,7 @@ export async function computeMissingFeaturePrints(albumId, onProgress) {
   return { revision, computed: times.length, failed, times };
 }
 
-// ── アルバム画面の「似た写真」 ──────────────────────────────────────────────
+// ── アルバム画面の「シーン別」 ──────────────────────────────────────────────
 
 export const DEFAULT_THRESHOLD = 0.45;
 export const DEV_THRESHOLD_MIN = 0.2;

@@ -67,7 +67,7 @@ export default function SettingsView({ navigation }) {
         />
       </View>
 
-      <Text style={styles.sectionHeader}>人物</Text>
+      <Text style={styles.sectionHeader}>人物別</Text>
       <View style={styles.section}>
         <SettingsRow
           label="顔のデータをすべて削除"

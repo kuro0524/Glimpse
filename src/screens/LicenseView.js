@@ -12,7 +12,7 @@ export default function LicenseView() {
     >
       <Text style={styles.title}>SFace</Text>
       <Text style={styles.note}>
-        人物ごとの表示に、OpenCV Zoo の顔認識モデル SFace（face_recognition_sface_2021dec）を使っています。
+        「人物別」の表示に、OpenCV Zoo の顔認識モデル SFace（face_recognition_sface_2021dec）を使っています。
         Core ML の形式に変換し、サイズを小さくする変更を加えています。
       </Text>
       <Text style={styles.note}>https://github.com/opencv/opencv_zoo</Text>
