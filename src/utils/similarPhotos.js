@@ -12,7 +12,7 @@ const TIME_WINDOW_SEC = 24 * 60 * 60;
 const TOP_K = 20;
 
 // アルバム内でまだ特徴量の無いものだけ、1枚ずつ計算して保存する
-export async function computeMissingFeaturePrints(albumId, onProgress) {
+async function computeMissingFeaturePrints(albumId, onProgress) {
   const revision = FeaturePrint.getCurrentRevision();
   const targets = await db.getPhotosMissingFeature(albumId, revision);
   const times = [];

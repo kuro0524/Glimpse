@@ -32,7 +32,7 @@ function setState(patch) {
   scheduleFlush();
 }
 
-export function handleAppStateChange(next) {
+function handleAppStateChange(next) {
   receivedEvent = true;
   if (next === 'active') {
     const activeCount = state.activeCount + 1;
@@ -79,7 +79,7 @@ function subscribe(listener) {
   return () => listeners.delete(listener);
 }
 
-export function getAppLock() {
+function getAppLock() {
   return state;
 }
 

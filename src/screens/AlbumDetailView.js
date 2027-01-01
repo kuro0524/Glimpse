@@ -1232,9 +1232,9 @@ export default function AlbumDetailView({ navigation, route }) {
     return {
       title: album.name,
       actions: [
-        { id: 'export', title: '写真アプリに書き出し', image: 'square.and.arrow.down' },
-        { id: 'rename', title: '名前を変更', image: 'pencil' },
-        { id: 'delete', title: '削除', image: 'trash', destructive: true },
+        { id: 'export', title: '写真アプリに書き出し' },
+        { id: 'rename', title: '名前を変更' },
+        { id: 'delete', title: '削除', destructive: true },
       ],
       onAction: (id) => {
         if (id === 'export') promptExportToPhotos(album, setPhotosExportProgress);

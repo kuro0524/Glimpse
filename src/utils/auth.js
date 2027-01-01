@@ -34,7 +34,7 @@ export async function verifyRecoveryKey(input) {
   return norm(input) === norm(stored);
 }
 
-export async function getFailCount() {
+async function getFailCount() {
   const v = await SecureStore.getItemAsync(K.FAIL_COUNT);
   return v ? parseInt(v, 10) : 0;
 }

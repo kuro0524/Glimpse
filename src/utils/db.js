@@ -23,10 +23,6 @@ function resolveUri(stored) {
   return `${photosDir()}${toFilename(stored)}`;
 }
 
-export function resolveMediaUri(filename) {
-  return resolveUri(filename);
-}
-
 export function getPhotosDir() {
   return photosDir();
 }
@@ -244,7 +240,7 @@ function sqliteDir() {
 
 // 除外するもの：写真・動画・サムネイルのフォルダ、データベースのフォルダ、
 // データベース本体と関連ファイル（無いものはネイティブ側で飛ばす）
-export function backupExclusionPaths() {
+function backupExclusionPaths() {
   const db = `${sqliteDir()}/${DB_NAME}`;
   return [
     photosDir(),
@@ -257,7 +253,7 @@ export function backupExclusionPaths() {
 }
 
 // フォルダに付けた設定は、後からその中に入ったファイル（新しく取り込んだ写真など）にも効く
-export async function applyBackupExclusion() {
+async function applyBackupExclusion() {
   const result = await FeaturePrint.excludeFromBackup(backupExclusionPaths());
   if (__DEV__) {
     if (result == null) {
@@ -448,24 +444,6 @@ export async function importMedia(albumId, sourceUri, meta = {}) {
      (row?.m ?? -1) + 1, meta.mediaType ?? 'photo', meta.duration ?? null]
   );
   return { id, uri: resolveUri(filename) };
-}
-
-// Legacy: kept for external callers. New code should use importMedia.
-export async function importPhoto(albumId, base64Data, meta = {}) {
-  if (!base64Data) throw new Error('base64Data is null or undefined');
-  const db = await getDB();
-  const id = `pho_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const filename = `${id}.jpg`;
-  const destUri = resolveUri(filename);
-  await FileSystem.writeAsStringAsync(destUri, base64Data, { encoding: 'base64' });
-  const row = await db.getFirstAsync(
-    `SELECT MAX(sort_order) AS m FROM photos WHERE album_id = ?`, [albumId]
-  );
-  await db.runAsync(
-    `INSERT INTO photos (id, album_id, uri, width, height, sort_order) VALUES (?, ?, ?, ?, ?, ?)`,
-    [id, albumId, filename, meta.width ?? null, meta.height ?? null, (row?.m ?? -1) + 1]
-  );
-  return { id, uri: destUri };
 }
 
 export async function deletePhotos(ids) {
@@ -914,35 +892,6 @@ export async function movePhotos(ids, targetAlbumId) {
   const db = await getDB();
   if (ids.length === 0) return;
   await runAtomic(db, moveStatements(ids, targetAlbumId));
-}
-
-export async function copyPhotos(ids, targetAlbumId) {
-  const db = await getDB();
-  for (const id of ids) {
-    const src = await db.getFirstAsync(`SELECT * FROM photos WHERE id = ?`, [id]);
-    if (!src) continue;
-    const newId = `med_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const ext = toFilename(src.uri).split('.').pop() || 'jpg';
-    const newFilename = `${newId}.${ext}`;
-    await FileSystem.copyAsync({ from: resolveUri(src.uri), to: resolveUri(newFilename) });
-
-    let newThumb = null;
-    if (src.thumbnail) {
-      const tExt = toFilename(src.thumbnail).split('.').pop() || 'jpg';
-      newThumb = `${newId}_thumb.${tExt}`;
-      await FileSystem.copyAsync({ from: resolveUri(src.thumbnail), to: resolveUri(newThumb) });
-    }
-
-    const row = await db.getFirstAsync(
-      `SELECT MAX(sort_order) AS m FROM photos WHERE album_id = ?`, [targetAlbumId]
-    );
-    await db.runAsync(
-      `INSERT INTO photos (id, album_id, uri, thumbnail, width, height, taken_at, is_favorite, sort_order, media_type, duration)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [newId, targetAlbumId, newFilename, newThumb, src.width, src.height, src.taken_at,
-       src.is_favorite, (row?.m ?? -1) + 1, src.media_type ?? 'photo', src.duration ?? null]
-    );
-  }
 }
 
 // ─── Wipe ──────────────────────────────────────────────────────────

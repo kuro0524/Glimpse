@@ -12,7 +12,6 @@ import AlbumListView from './src/screens/AlbumListView';
 import AlbumDetailView from './src/screens/AlbumDetailView';
 import PhotoViewerView from './src/screens/PhotoViewerView';
 import SettingsView from './src/screens/SettingsView';
-import FakeView from './src/screens/FakeView';
 import TrashView from './src/screens/TrashView';
 import LicenseView from './src/screens/LicenseView';
 import * as db from './src/utils/db';
@@ -99,7 +98,6 @@ export default function App() {
             <Stack.Screen name="Settings" component={SettingsView} options={{ title: '設定' }} />
             <Stack.Screen name="License" component={LicenseView} options={{ title: 'ライセンス' }} />
             <Stack.Screen name="Trash" component={TrashView} options={{ title: '削除済み' }} />
-            <Stack.Screen name="Fake" component={FakeView} options={{ headerShown: false, gestureEnabled: false }} />
           </Stack.Navigator>
         </NavigationContainer>
 

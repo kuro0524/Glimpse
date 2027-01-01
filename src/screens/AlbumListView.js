@@ -231,11 +231,11 @@ export default function AlbumListView({ navigation }) {
   function buildAlbumMenu(album) {
     const isProtected = album.id === db.ORPHAN_ALBUM_ID;
     const actions = [
-      { id: 'export', title: '写真アプリに書き出し', image: 'square.and.arrow.down' },
-      ...(isProtected ? [] : [{ id: 'rename', title: '名前を変更', image: 'pencil' }]),
-      { id: 'newSub', title: 'サブアルバムを作成', image: 'folder.badge.plus' },
-      { id: 'reorder', title: '並び替え', image: 'arrow.up.arrow.down' },
-      ...(isProtected ? [] : [{ id: 'delete', title: '削除', image: 'trash', destructive: true }]),
+      { id: 'export', title: '写真アプリに書き出し' },
+      ...(isProtected ? [] : [{ id: 'rename', title: '名前を変更' }]),
+      { id: 'newSub', title: 'サブアルバムを作成' },
+      { id: 'reorder', title: '並び替え' },
+      ...(isProtected ? [] : [{ id: 'delete', title: '削除', destructive: true }]),
     ];
     return {
       title: album.name,

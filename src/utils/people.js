@@ -9,7 +9,7 @@ export const PEOPLE_THRESHOLD_MIN = 0.25;
 export const PEOPLE_THRESHOLD_MAX = 0.7;
 
 // 写りの良さがこれより低い顔は、最初のグループ作りから外す
-export const LOW_QUALITY = 0.2;
+const LOW_QUALITY = 0.2;
 
 // これより似ていない組は、合わせる候補にしない（スライダーの下限より低くしておく）
 const CANDIDATE_MIN = 0.15;
@@ -185,7 +185,7 @@ function newPersonId() {
 // 1. 一番近い人物に加える。外した人物と、同じ写真の別の顔が入っている人物は除く
 // 2. 残った顔どうしで似ているものが2つ以上あれば、新しい人物にする
 // faces: db.getFacesForGrouping の結果。戻り値は db.addFacesToPeople に渡す形。途中で止めた時は null
-export async function planPeople(faces, isCancelled = () => false) {
+async function planPeople(faces, isCancelled = () => false) {
   const people = new Map(); // id → { mean, photos, isNew, faceIds（新しく加える顔） }
   const membersOf = new Map();
   for (const f of faces) {

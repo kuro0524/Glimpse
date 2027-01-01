@@ -37,7 +37,7 @@ async function uniqueAlbumName(name) {
 }
 
 // mode: 'cameraRoll' | 'album'
-export async function exportAlbumToPhotos(albumId, albumName, mode, onProgress) {
+async function exportAlbumToPhotos(albumId, albumName, mode, onProgress) {
   const files = await collectItems(albumId);
   if (files.length === 0) return { count: 0 };
 
