@@ -2,6 +2,7 @@ import { useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react
 import { View, StyleSheet } from 'react-native';
 import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -45,6 +46,23 @@ export default function App() {
   useLayoutEffect(() => {
     if (lockCount > 0) setLockOverlayContent('lock');
   }, [lockCount]);
+
+  // 起動画面は通常は自動で外れるが、アプリが動いたまま読み込み直すと（開発用アプリで QR コードから開いた時など）、
+  // 古い方の後始末が新しい画面の監視まで消してしまい、残ることがある。そのため自分でも外す。
+  // すでに外れていれば何も起きない。起動直後は必ずロック中なので、外れて見えるのはロック画面だけ。
+  // 最初の画面が反映されてから外すため、2フレーム待つ
+  useEffect(() => {
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => {
+        try {
+          SplashScreen.hide();
+        } catch (e) {
+          console.warn('[Splash] 起動画面を外せませんでした', e?.message ?? String(e));
+        }
+      });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   // background から戻った時、ネイティブの目隠し（modules/privacy-guard）は、ロック画面が出るまで外れない。
   // ロック画面が画面に反映されてから伝えるため、2フレーム待つ
