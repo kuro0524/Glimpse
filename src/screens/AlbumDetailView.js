@@ -1219,7 +1219,7 @@ export default function AlbumDetailView({ navigation, route }) {
     try {
       await db.deletePhotos([photo.id]);
       await loadData();
-      showToast('ゴミ箱に移動しました');
+      showToast('「削除済み」に移動しました');
     } catch (e) {
       showAlert('エラー', `削除に失敗しました。\n${e?.message ?? String(e)}`);
     } finally {

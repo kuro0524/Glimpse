@@ -452,7 +452,7 @@ export default function TrashView({ navigation }) {
           ListEmptyComponent={
             <View style={styles.empty}>
               <Ionicons name="trash-outline" size={40} color="#636366" />
-              <Text style={styles.emptyText}>ゴミ箱は空です</Text>
+              <Text style={styles.emptyText}>「削除済み」は空です</Text>
             </View>
           }
           ItemSeparatorComponent={() => <View style={{ height: CELL_GAP }} />}
