@@ -1,6 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as FeaturePrint from '../../modules/feature-print';
+import { clearAllTempFiles } from './tempFiles';
 
 let _db = null;
 let _dbPromise = null;
@@ -942,6 +943,7 @@ export async function wipeAllData() {
   const dir = photosDir();
   try { await FileSystem.deleteAsync(dir, { idempotent: true }); } catch (_) {}
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+  try { await clearAllTempFiles(); } catch (_) {} // 取り込み・書き出しの途中のコピーも残さない
   // フォルダを作り直したので、除外の設定も付け直す（復元の時もここを通る）
   try { await applyBackupExclusion(); } catch (_) {}
 }

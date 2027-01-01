@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -13,7 +13,8 @@ import { useFocusEffect } from '@react-navigation/native';
 import DraggableFlatList, { ScaleDecorator } from 'react-native-draggable-flatlist';
 import * as DocumentPicker from 'expo-document-picker';
 import * as db from '../utils/db';
-import { showAlert } from '../utils/appLock';
+import { showAlert, trackLock } from '../utils/appLock';
+import { holdTempFiles } from '../utils/tempFiles';
 import * as albumExport from '../utils/albumExport';
 import { promptExportToPhotos } from '../utils/photosExport';
 import PromptModal from '../components/PromptModal';
@@ -159,12 +160,31 @@ export default function AlbumListView({ navigation }) {
     });
   }
 
+  // 確認の通知が答えのないまま閉じられた時（ロックされた時など）は、画面を閉じる時に消す
+  const releasePendingRef = useRef(null);
+  useEffect(() => () => { releasePendingRef.current?.(); }, []);
+
   async function handleImportPickFile() {
-    const result = await DocumentPicker.getDocumentAsync({
-      type: '*/*',
-      copyToCacheDirectory: true,
-    });
-    if (result.canceled) return;
+    // 選んだファイルのコピーがキャッシュにできる。どう終わっても消す
+    const canContinue = trackLock();
+    const releaseTemp = holdTempFiles('DocumentPicker');
+    let result;
+    try {
+      result = await DocumentPicker.getDocumentAsync({
+        type: '*/*',
+        copyToCacheDirectory: true,
+      });
+    } catch (e) {
+      releaseTemp();
+      showAlert('エラー', `ファイルを開けませんでした。\n${e?.message ?? String(e)}`);
+      return;
+    }
+    if (result.canceled || !(await canContinue())) {
+      releaseTemp();
+      return;
+    }
+    releasePendingRef.current?.();
+    releasePendingRef.current = releaseTemp;
     const asset = result.assets[0];
     const fileName = asset.name ?? 'ファイル';
     const fileUri = asset.uri;
@@ -173,8 +193,11 @@ export default function AlbumListView({ navigation }) {
       'アルバムをインポート',
       `「${fileName}」をインポートしますか？`,
       [
-        { text: 'キャンセル', style: 'cancel' },
-        { text: 'インポート', onPress: () => doImport(fileUri) },
+        { text: 'キャンセル', style: 'cancel', onPress: releaseTemp },
+        { text: 'インポート', onPress: () => {
+          releasePendingRef.current = null; // 取り込みの間は消さない
+          doImport(fileUri).finally(releaseTemp);
+        } },
       ]
     );
   }

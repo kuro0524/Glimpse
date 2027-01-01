@@ -21,6 +21,7 @@ import * as MediaLibrary from 'expo-media-library/legacy';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import * as db from '../utils/db';
 import { showAlert, trackLock } from '../utils/appLock';
+import { holdTempFiles } from '../utils/tempFiles';
 import * as albumExport from '../utils/albumExport';
 import PromptModal from '../components/PromptModal';
 import AlbumPickerModal from '../components/AlbumPickerModal';
@@ -1022,6 +1023,16 @@ export default function AlbumDetailView({ navigation, route }) {
     }
 
     if (!(await canContinue())) return;
+    // 選んだ写真のコピーとサムネイルがキャッシュにできる。どう終わっても消す
+    const releaseTemp = holdTempFiles('ImagePicker', 'VideoThumbnails');
+    try {
+      await pickAndImport();
+    } finally {
+      releaseTemp();
+    }
+  }
+
+  async function pickAndImport() {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images', 'videos'],
       allowsMultipleSelection: true,

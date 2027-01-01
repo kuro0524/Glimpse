@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as auth from '../utils/auth';
 import * as db from '../utils/db';
 import { getAppLock, showAlert, waitUntilUnlocked } from '../utils/appLock';
+import { holdTempFiles } from '../utils/tempFiles';
 
 const ITERATIONS = 10000;
 const BACKUP_VERSION = 1;
@@ -148,9 +149,13 @@ export default function BackupRestoreView({ navigation, route, mode: modeProp, o
   const [recoveryInput, setRecoveryInput] = useState('');
 
   const mountedRef = useRef(true);
+  const releaseTempRef = useRef(null); // 選んだバックアップファイルのコピー（キャッシュ）を消す
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+      releaseTempRef.current?.();
+    };
   }, []);
 
   // ロック画面の中から開いた復元画面では、ロック中でもこの画面の通知を出す。
@@ -174,11 +179,12 @@ export default function BackupRestoreView({ navigation, route, mode: modeProp, o
     }
 
     setIsBackingUp(true);
+    let backupUri = null;
     try {
       const payload = await createBackupPayload();
       const encrypted = await encryptText(payload, normalizeKey(recoveryKey));
       const ts = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-      const backupUri = `${FileSystem.cacheDirectory}glimpse_backup_${ts}.glimpse`;
+      backupUri = `${FileSystem.cacheDirectory}glimpse_backup_${ts}.glimpse`;
       await FileSystem.writeAsStringAsync(backupUri, encrypted, {
         encoding: 'utf8',
       });
@@ -195,16 +201,25 @@ export default function BackupRestoreView({ navigation, route, mode: modeProp, o
         notify('エラー', `バックアップに失敗しました。\n${e?.message ?? String(e)}`);
       }
     } finally {
+      if (backupUri) FileSystem.deleteAsync(backupUri, { idempotent: true }).catch(() => {});
       setIsBackingUp(false);
     }
   }
 
   async function handlePickFile() {
-    const result = await DocumentPicker.getDocumentAsync({
-      type: '*/*',
-      copyToCacheDirectory: true,
-    });
-    if (result.canceled) return;
+    const releaseTemp = holdTempFiles('DocumentPicker');
+    let result = null;
+    try {
+      result = await DocumentPicker.getDocumentAsync({
+        type: '*/*',
+        copyToCacheDirectory: true,
+      });
+    } finally {
+      if (!result || result.canceled || !mountedRef.current) releaseTemp();
+    }
+    if (result.canceled || !mountedRef.current) return;
+    releaseTempRef.current?.();
+    releaseTempRef.current = releaseTemp;
     const asset = result.assets[0];
     setRestoreFileUri(asset.uri);
     setRestoreFileName(asset.name ?? 'バックアップファイル');

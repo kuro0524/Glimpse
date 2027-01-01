@@ -17,6 +17,7 @@ import BackupRestoreView from './src/screens/BackupRestoreView';
 import TrashView from './src/screens/TrashView';
 import LicenseView from './src/screens/LicenseView';
 import * as db from './src/utils/db';
+import { clearLeftoverTempFiles } from './src/utils/tempFiles';
 import { isProgressRunning, unlock, useAppLock } from './src/utils/appLock';
 import * as PrivacyGuard from './modules/privacy-guard';
 
@@ -32,6 +33,7 @@ export default function App() {
   // launch sequence or foreground resume — errors are swallowed intentionally.
   useEffect(() => {
     db.purgeExpiredTrash().catch(() => {});
+    clearLeftoverTempFiles().catch(() => {});
   }, []);
 
   const prevPhase = useRef(phase);
